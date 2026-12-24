@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.cs -text diff=csharp whitespace=cr-at-eol
+*.jpg binary
+*.png binary
+*.dll binary
+*.zip binary

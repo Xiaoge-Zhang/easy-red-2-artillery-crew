@@ -1,0 +1,21 @@
+# Build output and editor state
+/bin/
+/obj/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.pdb
+
+# Runtime files, game dependencies and local test artifacts
+/BepInEx/
+/dotnet/
+/Easy Red 2_Data/
+/backup/
+*.dll
+*.exe
+*.log
+*.cfg
+*.bak
+*.zip
