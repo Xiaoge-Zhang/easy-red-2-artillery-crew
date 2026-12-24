@@ -14,10 +14,10 @@ Single-player only.
 
 ## Installation
 
-**Requirement — BepInEx **
+**Requirement — BepInEx**
 
 1. Right-click Easy Red 2 in Steam → Manage → Browse local files.
-2. Download BepInEx  (this mod uses build 794).
+2. Download [BepInEx](https://builds.bepinex.dev/projects/bepinex_be) (this mod uses build 794).
 3. Extract its contents into the game folder. Launch the game once, wait for the main menu, then exit.
 4. Download and extract this mod. Copy `ER2Artillery.dll` into `your game download directory\BepInEx\plugins`.
 
@@ -52,7 +52,7 @@ Found a bug or have a suggestion? Leave a comment on this mod page. I'll read yo
 **前置要求 — BepInEx**
 
 1. 在 Steam 库中右键点击 Easy Red 2 → 管理 → 浏览本地文件。
-2. 下载 BepInEx （本模组使用 build 794）。
+2. 下载 [BepInEx](https://builds.bepinex.dev/projects/bepinex_be)（本模组使用 build 794）。
 3. 将压缩包内的所有文件解压至游戏根目录，启动游戏，进入主菜单后退出。
 4. 下载并解压本模组，将 `ER2Artillery.dll` 放入 `你的游戏下载目录\BepInEx\plugins` 文件夹。
 
