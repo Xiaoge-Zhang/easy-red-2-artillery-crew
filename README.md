@@ -3,6 +3,8 @@ This mod was coded by AI (OpenAI Codex). I designed and playtested it. Codex als
 Artillery Crew  
 **Artillery is the god of war—and this time, you're the gunner.**
 
+[Easy Red 2 Artillery Crew Mod Demo](https://www.youtube.com/watch?v=q597SGek-Pg)
+
 - **Shell Camera** — Follow your shell from launch to impact with F8 (toggle).
 - **Artillery Marker** — Press T on the map to leave a target mark that displays position and distance.
 - **Precision Aiming** — Press F7 to switch to keyboard control for adjustments as fine as 0.05°, disabling mouse control. Press F7 again to switch back.
