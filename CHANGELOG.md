@@ -1,5 +1,19 @@
 # Artillery Crew
 
+## Artillery Crew — Public Beta 2 (0.8.3)
+
+- **Terrain-Adjusted Range Estimation** — Added an optional range calculation that accounts for elevation differences. The map marker and scope now use the same distance measurement, allowing you to adjust your gun's elevation until both readings match.
+- **Independent Dispersion Settings** — Added separate dispersion sliders for single-barrel guns and multi-barrel weapons, including rocket launchers. Enjoy precise artillery fire while maintaining wide-area rocket barrages.
+- **Naval Gun and Rocket Launcher Support** — You can now spawn as a crew member and operate supported naval guns and rocket launchers in missions where they are available.
+
+---
+
+## 炮兵小队 — 公开测试版 2（0.8.3）
+
+- **新增地形修正射程估算** — 新增可选的精确射程计算功能，将地形高低差纳入计算。地图标记与瞄准镜采用统一的距离计算方式，调整火炮仰角使两者读数一致，即可完成射程校准。
+- **新增独立散布设置** — 单管火炮与多管火炮（包括火箭炮）现可分别调整散布，在保持单管火炮精确打击能力的同时，让火箭炮充分发挥大范围火力覆盖的优势。
+- **新增舰炮与火箭炮支持** — 现在可以在提供相应装备的任务中，以炮组成员身份直接部署并操控舰炮及火箭炮。
+
 ## Public Beta 1 · v0.7.5-rc.1
 
 First public test package for Easy Red 2 on Windows x64, single player. This distribution keeps the 0.7.5 RC1 plugin and adds bilingual installation, removal and feedback instructions.

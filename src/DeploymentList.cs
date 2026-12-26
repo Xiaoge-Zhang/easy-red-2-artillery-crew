@@ -14,6 +14,7 @@ namespace ER2Artillery
         internal sealed class Entry
         {
             public int Id;
+            public int Seat;
             public string Label;
             public Vehicle Gun;
             public bool Ready;
@@ -72,7 +73,8 @@ namespace ER2Artillery
                 if (used < rows.Count)
                 {
                     var old = rows[used];
-                    if (!old.Rect || old.Rect.parent != content || old.Entry.Id != entry.Id || old.Entry.Gun != entry.Gun)
+                    if (!old.Rect || old.Rect.parent != content || old.Entry.Id != entry.Id ||
+                        old.Entry.Gun != entry.Gun || old.Entry.Seat != entry.Seat)
                         Trim(used);
                 }
                 if (used == rows.Count) rows.Add(Create(panel.respawnButtonPrefab, entry));
@@ -130,6 +132,7 @@ namespace ER2Artillery
             {
                 clone.SetActive(false);
                 clone.name = "ArtilleryCrew_" + entry.Id;
+                if (entry.Seat >= 0) clone.name += "_Seat" + entry.Seat;
                 var button = clone.GetComponent<Button>();
                 var native = clone.GetComponent<RespawnButton>();
                 var text = clone.GetComponentInChildren<Text>(true);
@@ -167,7 +170,10 @@ namespace ER2Artillery
         private void SetIcon(Image image, Vehicle gun)
         {
             bool spg = RoundCamera.IsSpgId(gun.name_id);
-            string key = spg ? "mkr_tank_blue" : RoundCamera.IsMortarId(gun.name_id)
+            // The stock GUI includes coastal artillery. Rocket batteries use
+            // the stock artillery marker and a launcher-specific row label.
+            string key = WeaponSupport.IsNaval(gun.name_id) ? "mkr_coastal_artillery_blue" :
+                spg ? "mkr_tank_blue" : RoundCamera.IsMortarId(gun.name_id)
                 ? "mkr_mortar_blue" : "mkr_artillery_blue";
             Sprite sprite = null;
             try { sprite = ItemsDatabase.LoadAndCacheSprite(key, "er2gui", null); }

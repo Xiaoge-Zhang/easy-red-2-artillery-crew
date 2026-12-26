@@ -5,8 +5,7 @@ using UnityEngine.UI;
 
 namespace ER2Artillery
 {
-    // A private observation point. Never requests fire or writes into the radio,
-    // objective or mortar-estimate systems.
+    // A private observation point. Never requests fire or changes objectives.
     internal sealed class TargetMarker
     {
         private Vector3? target;
@@ -15,7 +14,8 @@ namespace ER2Artillery
         private bool ownsCursor, loggedCursor, loggedRelock;
         private int loggedMotion;
         private readonly MapNavigation navigation = new();
-        private int lastMetres = -1;
+        private int lastReading = -1;
+        private bool adjustedReading;
         private string range = "";
         private readonly Caption prompt = new Caption();
         private readonly Caption distance = new Caption();
@@ -33,7 +33,7 @@ namespace ER2Artillery
         {
             target = null;
             Suspend();
-            lastMetres = -1;
+            lastReading = -1;
             prompt.Reset();
             distance.Reset();
             scopeDistance.Reset();
@@ -211,6 +211,17 @@ namespace ER2Artillery
             bool aiming = MapControls.AimingOnMap;
             if (!aiming && Mouse.current != null) FreeMapCursor();
             navigation.LateTick(map, pointer, aiming, keyPan);
+            // ER2 refreshes this circle from the flat estimate each Update.
+            // Move its UI centre in LateUpdate. If the arc leaves the terrain,
+            // suppress that frame's flat circle instead of showing a false hit.
+            // ER2 sets size and position again on the next stock update.
+            if (Plugin.TerrainRange && MapControls.CanAimOnMap && map.aimArea &&
+                map.aimArea.gameObject.activeInHierarchy)
+            {
+                if (AimControls.TryMapImpact(out var centre))
+                    map.aimArea.anchoredPosition = map.GetPositionInContainer(centre, false);
+                else if (AimControls.MapRange != null) map.aimArea.sizeDelta = Vector2.zero;
+            }
             if (aiming || !markPressed) { markPressed = false; return; }
             markPressed = false;
             if (!MapProjection.TryCreate(map, out var projection) ||
@@ -225,7 +236,7 @@ namespace ER2Artillery
                 Plugin.Notify("Artillery target cleared");
                 return;
             }
-            point.y = ResourcesManager.GetTerrainHeight(point, true);
+            point.y = TerrainPrediction.SurfaceHeight(point);
             if (!float.IsFinite(point.y)) { Plugin.Notify("Terrain height unavailable"); return; }
             target = point;
             Plugin.Info($"Private target {point.x:F1}, {point.y:F1}, {point.z:F1}");
@@ -377,11 +388,12 @@ namespace ER2Artillery
                 if (aiming)
                 {
                     var map = MiniMapGUI.Instance;
-                    // Use the native circle when ER2 supplies one. At low angles
-                    // ER2 can hide it even with a valid range. Show a centre
-                    // cue only, without inventing a dispersion radius.
-                    if (map && (!map.aimArea || !map.aimArea.gameObject.activeInHierarchy) &&
-                        AimControls.TryMapImpact(out var impact) && MapProjection.TryCreate(map, out var estimate))
+                    // In terrain mode draw the precise centre at every angle,
+                    // including where the game normally hides the circle.
+                    bool showCentre = map && (Plugin.TerrainRange || !map.aimArea || !map.aimArea.gameObject.activeInHierarchy);
+                    Vector3 impact = default;
+                    bool predicted = showCentre && AimControls.TryMapImpact(out impact);
+                    if (predicted && MapProjection.TryCreate(map, out var estimate))
                     {
                         var centre = estimate.Project(impact);
                         if (estimate.Contains(centre)) MapCursor(centre.x, height - centre.y, scale);
@@ -390,6 +402,13 @@ namespace ER2Artillery
                     string help = GunnerHints.Visible ? "Aiming    " + AimControls.MapRange + "     " +
                         Bindings.KeyName(BindAction.Fine) + "   Fine     Release " +
                         Bindings.KeyName(BindAction.MapAim) + " to mark" : AimControls.MapRange;
+                    if (predicted && Plugin.TerrainRange && target.HasValue)
+                    {
+                        // Matching ranges alone can leave a shot wide of the pin.
+                        var delta = impact - target.Value;
+                        float offset = MathF.Sqrt(delta.x * delta.x + delta.z * delta.z);
+                        help += $"     Off target   {offset:0.0} m";
+                    }
                     if (!string.IsNullOrEmpty(help))
                         prompt.DrawPrompt(help, hint ? hint : zeroing, scale);
                 }
@@ -407,11 +426,14 @@ namespace ER2Artillery
                     MapCursor(pointer.x, height - pointer.y, scale * .8f);
                 if (!target.HasValue) return;
                 Vector3 point = target.Value;
-                int metres = (int)Math.Round(Vector3.Distance(player.transform.position, point));
-                if (metres != lastMetres)
+                float metres = AimControls.MarkerMetres(player, point, out bool adjusted);
+                if (!float.IsFinite(metres)) return;
+                int reading = (int)Math.Round(adjusted ? metres * 10f : metres);
+                if (reading != lastReading || adjusted != adjustedReading)
                 {
-                    range = $"{metres} m";
-                    lastMetres = metres;
+                    range = adjusted ? $"{reading / 10f:0.0} m" : $"{reading} m";
+                    lastReading = reading;
+                    adjustedReading = adjusted;
                 }
 
                 Vector2 screen;

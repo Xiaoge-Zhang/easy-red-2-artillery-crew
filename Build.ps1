@@ -64,7 +64,8 @@ $files = @(
     'AimControls.cs', 'ArtillerySettings.cs', 'Bindings.cs', 'Deployment.cs',
     'DeploymentList.cs', 'Dispersion.cs', 'FireGuard.cs', 'FlightView.cs',
     'GameplayOptions.cs', 'GunnerHints.cs', 'MapControls.cs', 'MapNavigation.cs',
-    'NativeHints.cs', 'Plugin.cs', 'RoundCamera.cs', 'TargetMarker.cs'
+    'NativeHints.cs', 'Plugin.cs', 'RoundCamera.cs', 'TargetMarker.cs',
+    'TerrainPrediction.cs', 'WeaponSupport.cs'
 )
 $sources = foreach ($name in $files) {
     (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "src\$name")).ProviderPath

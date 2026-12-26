@@ -25,14 +25,18 @@ namespace ER2Artillery
         private static bool alignThirdPerson;
         private static float showAfter;
         private static RepeatKey traverse, elevation;
-        private static int lastMetres;
+        // Game mode caches whole metres, terrain mode caches tenths.
+        private static int lastReading;
         private static string rangeLabel;
+        private static bool terrainLabel, hasContact;
+        private static Vector3 contact, launch;
         private static bool adjustingMap, wasOnMap;
         internal static string MapRange { get; private set; }
         internal static string ScopeRange { get; private set; }
         private static Transform sightPivot;
         private static Vector3 sightOffset;
         private static bool checkedPivot;
+        private static Vector2? settlingRack;
         private static Turret loggedSight;
         private static bool loggedKeyboardMode;
         private static float sightDepression;
@@ -63,6 +67,7 @@ namespace ER2Artillery
             cameraStep = Vector2.zero;
             pendingReadout = false;
             MapRange = ScopeRange = null;
+            hasContact = false;
             traverse = elevation = default;
         }
 
@@ -76,22 +81,18 @@ namespace ER2Artillery
             controller = null;
             keyboard = flight = sight = issuing = accepting = adjustingMap = wasOnMap = false;
             sightPivot = null;
+            settlingRack = null;
             checkedPivot = false;
             loggedSight = null;
             sightDepression = 0f;
             showAfter = 0f;
+            TerrainPrediction.Reset();
+            rangeLabel = null;
             ClearSteps();
         }
 
-        internal static bool Eligible(TurretGun weapon, Vehicle mount)
-        {
-            if (!weapon || weapon.isAA || !mount ||
-                (!RoundCamera.IsArtilleryId(mount.name_id) && !RoundCamera.IsMortarId(mount.name_id))) return false;
-            var round = weapon.BulletData;
-            return round != null
-                ? round.caliber >= 30f && !round.IsFlak() && !round.IsTimeFuseFlak()
-                : weapon.GetCaliber() >= 30f;
-        }
+        internal static bool Eligible(TurretGun weapon, Vehicle mount) =>
+            mount && WeaponSupport.IsActive(mount.name_id, weapon);
 
         internal static void Tick()
         {
@@ -107,11 +108,14 @@ namespace ER2Artillery
                          !PlayerGUI.IsChatOpen && !ResourcesManager.UsingTextBoxGUI();
             bool toggle = ready && !RoundCamera.Active && Bindings.Down(BindAction.Mode);
             bool mapAim = MapControls.AimingOnMap && MiniMapGUI.MiniMapOpened;
+            bool terrainMap = Plugin.TerrainRange && MapControls.CanAimOnMap && MiniMapGUI.MiniMapOpened;
+            bool observe = terrainMap || (Plugin.TerrainRange && ready && !Plugin.KeyboardAim &&
+                PlayerController.currentController && PlayerController.currentController.IsAiming);
             // Disabling keyboard aim from Gameplay must release a latched
             // sight just as F7 does, without lowering a held mouse sight.
             if (Plugin.InBattle && keyboard && !Plugin.KeyboardAim && !RoundCamera.Active)
                 ReleaseKeyboardSight();
-            if (!Plugin.InBattle || (!toggle && !mapAim && !Plugin.KeyboardAim && !RoundCamera.Active))
+            if (!Plugin.InBattle || (!toggle && !mapAim && !observe && !Plugin.KeyboardAim && !RoundCamera.Active))
             { if (operatorUnit is not null) Reset(); return; }
 
             var player = Soldier.CurrentControlledSoldierOrNull();
@@ -121,10 +125,10 @@ namespace ER2Artillery
             var mount = seat?.GetSeatVehicle();
             var station = seat?.connectedTurret?.TryCast<TurretGun>();
             bool following = RoundCamera.Following(player, seat);
-            bool canSteer = (toggle || mapAim || Plugin.KeyboardAim) && seat != null &&
+            bool eligible = (toggle || mapAim || observe || Plugin.KeyboardAim) && seat != null &&
                             seat.unitSet == player && Eligible(station, mount);
-            if (!following && !canSteer) { Reset(); return; }
-            if (toggle && canSteer)
+            if (!following && !eligible) { Reset(); return; }
+            if (toggle && eligible)
             {
                 Plugin.KeyboardAim = !Plugin.KeyboardAim;
                 Plugin.Info("Keyboard aim = " + Plugin.KeyboardAim + " on " + mount.name_id);
@@ -145,7 +149,7 @@ namespace ER2Artillery
                 sight = pc.IsAiming;
             }
             bool wasSteering = keyboard && accepting;
-            keyboard = Plugin.KeyboardAim && canSteer;
+            keyboard = Plugin.KeyboardAim && eligible;
             wasOnMap = MiniMapGUI.MiniMapOpened;
             accepting = ready && keys != null;
             if (!wasSteering && keyboard && accepting && vehicle && vehicle.IsLocalPlayerDriving())
@@ -162,13 +166,24 @@ namespace ER2Artillery
                 ClearSteps();
                 adjustingMap = mapAim;
             }
-            if (adjustingMap && !following && canSteer)
+            if (adjustingMap && !following && eligible)
             {
                 Steer();
                 MapRange = RangeLabel();
                 return;
             }
-            if (following || !accepting || !keyboard) { ClearSteps(); return; }
+            if (following || !accepting || !keyboard)
+            {
+                ClearSteps();
+                // Passive range only. Mouse aiming and map browsing must never
+                // acquire the keyboard sight latch, steering or fire bindings.
+                if (observe && !following && eligible)
+                {
+                    if (terrainMap) MapRange = RangeLabel();
+                    else if (pc.IsAiming) ScopeRange = RangeLabel();
+                }
+                return;
+            }
             if (Bindings.Down(BindAction.Sight))
             {
                 sight = !sight;
@@ -180,6 +195,7 @@ namespace ER2Artillery
             if (!sight || !pc.IsAiming)
             {
                 sightPivot = null;
+                settlingRack = null;
                 checkedPivot = false;
             }
             else if (!checkedPivot)
@@ -257,6 +273,15 @@ namespace ER2Artillery
         private static float Pitch(Vector3 v) =>
             -MathF.Atan2(v.y, MathF.Sqrt(v.x * v.x + v.z * v.z)) * Mathf.Rad2Deg;
 
+        // Keep the sight and flat-ground map cue on the same leading tube
+        // as the optional terrain estimate and the actual volley camera.
+        private static Transform ReferenceMuzzle(TurretGun station, Vehicle mount)
+        {
+            var tips = station.selectedWeapon?.firePosMulti;
+            if (tips == null || tips.Length == 0) return null;
+            return tips[tips.Length > 1 && mount && WeaponSupport.IsSalvo(mount.name_id) ? tips.Length - 1 : 0];
+        }
+
         private static void AlignView(PlayerController pc, ref Vector2 input)
         {
             // Third person integrates from the rendered camera, overwriting
@@ -267,10 +292,10 @@ namespace ER2Artillery
                 MiniMapGUI.MiniMapOpened || RoundCamera.Active || !Plugin.InBattle || Plugin.KeyboardAim ||
                 !SameOperator(returningPlayer, pc, returningGun)) return;
             var camera = ResourcesManager.mainCamera;
-            var muzzles = returningGun.selectedWeapon?.firePosMulti;
-            if (!camera || muzzles == null || muzzles.Length == 0 || !muzzles[0]) return;
+            var muzzle = ReferenceMuzzle(returningGun, returningPlayer.GetCurrentVehicleSeat()?.GetSeatVehicle());
+            if (!camera || !muzzle) return;
             var from = camera.transform.forward;
-            var to = muzzles[0].forward;
+            var to = muzzle.forward;
             if (!HasBearing(from) || !HasBearing(to)) return;
             float pitch = Pitch(to) - Pitch(from) - pc.vehTpsCameraAngleValue - pc.vehTpsCameraAngleDelta;
             float yaw = Mathf.DeltaAngle(MathF.Atan2(from.x, from.z) * Mathf.Rad2Deg,
@@ -311,6 +336,54 @@ namespace ER2Artillery
             return axis.Read(direction, pos || neg);
         }
 
+        // The BM-13 trucks pitch the rack around AxisY's local right.
+        // On a cross slope this changes world bearing even with zero traverse.
+        // Work from the real lead rail, including any travel still in progress.
+        private static Vector3 RackDirection(Vector3 rail, Quaternion pivot, float yaw, float pitch) =>
+            Quaternion.AngleAxis(yaw, pivot * Vector3.up) *
+                (Quaternion.AngleAxis(pitch, pivot * Vector3.right) * rail);
+
+        private static float RackCorrection(float yaw, float pitch, float right, float up, out bool steady)
+        {
+            steady = false;
+            if (!keyboard || up == 0f || !vehicle || !WeaponSupport.IsKatyushaTruck(vehicle.name_id) ||
+                !gun.yAxis || !gun.xAxis || gun.xAxis == gun.yAxis ||
+                !gun.xAxis.transform.IsChildOf(gun.yAxis.transform)) return 0f;
+            float min = -gun.xAxisBond, max = gun.xAxisBondDown;
+            if (min > max || pitch < min || pitch > max) return 0f;
+            float next = Math.Clamp(pitch - up, min, max);
+            if (next == pitch) return 0f;
+            var actual = gun.GetLookRotation();
+            var muzzle = ReferenceMuzzle(gun, vehicle);
+            if (actual == null || !muzzle) return 0f;
+            var rail = muzzle.forward;
+            if (!HasBearing(rail)) return 0f;
+            var pivot = gun.yAxis.transform.rotation;
+            var axis = pivot * Vector3.up;
+            float turn = yaw + right - actual.leftRight;
+            var requested = RackDirection(rail, pivot, turn, pitch - actual.upDown);
+            var raised = RackDirection(rail, pivot, turn, next - actual.upDown);
+
+            // Keep the raised rail in the vertical plane of the requested
+            // bearing. Two small angular corrections handle diagonal inputs
+            // and larger map steps without changing the game's travel limits.
+            var normal = Vector3.Cross(Vector3.up, requested);
+            float correction = 0f;
+            for (int i = 0; i < 2; i++)
+            {
+                float rate = Vector3.Dot(normal, Vector3.Cross(axis, raised));
+                if (rate < .25f) return 0f;
+                float angle = -Vector3.Dot(normal, raised) / rate * Mathf.Rad2Deg;
+                if (!float.IsFinite(angle)) return 0f;
+                correction += angle;
+                if (i == 0) raised = Quaternion.AngleAxis(angle, axis) * raised;
+            }
+            if (Math.Abs(correction) < .00001f || Math.Abs(correction) > Math.Abs(next - pitch)) return 0f;
+            steady = right == 0f && sight && (Math.Abs(actual.leftRight - yaw) < .0001f ||
+                (settlingRack is Vector2 previous && previous.x == yaw && previous.y == pitch));
+            return correction;
+        }
+
         private static void Step(float right, float up)
         {
             // ER2 integrates horizontal speed over dt and vertical speed at
@@ -321,13 +394,17 @@ namespace ER2Artillery
             var before = gun.GetLookTargetRotation();
             if (before == null) return;
             float yaw = before.leftRight, pitch = before.upDown;
+            float correction = RackCorrection(yaw, pitch, right, up, out bool steady);
             issuing = true;
-            try { gun.ManualRotate(right / d, -2f * up / d); }
+            try { gun.ManualRotate((right + correction) / d, -2f * up / d); }
             finally { issuing = false; }
             var after = gun.GetLookTargetRotation();
             if (after == null) return;
             float dx = Mathf.DeltaAngle(yaw, after.leftRight);
             float dy = after.upDown - pitch;
+            if (dx != 0f || dy != 0f) settlingRack = null;
+            if (steady && dy != 0f && Math.Abs(dx - correction) < .0001f)
+                settlingRack = new Vector2(after.leftRight, after.upDown);
             if (adjustingMap)
             {
                 // The map locks native look input. Carry only the accepted
@@ -359,13 +436,13 @@ namespace ER2Artillery
             pendingReadout = true;
         }
 
-        private static int RangeMetres()
+        private static int GameRangeMetres()
         {
             try
             {
                 var weapon = gun.selectedWeapon;
-                var muzzles = weapon?.firePosMulti;
-                if (muzzles == null || muzzles.Length == 0 || !muzzles[0]) return 0;
+                var muzzle = ReferenceMuzzle(gun, vehicle);
+                if (!muzzle) return 0;
                 var round = gun.BulletData;
                 if (round == null) return 0;
                 // Same estimate as ER2's map circle. This uses the live barrel,
@@ -376,7 +453,7 @@ namespace ER2Artillery
                     // The turret helper skips faster weapons. Use ER2's other
                     // range helper with the active round and world-space muzzle.
                     float speed = round.ActualSpeed;
-                    float angle = 90f - Vector3.Angle(muzzles[0].forward, Vector3.up);
+                    float angle = 90f - Vector3.Angle(muzzle.forward, Vector3.up);
                     if (float.IsFinite(speed) && speed > 0f && float.IsFinite(angle) && angle > 0f)
                         range = Corvostudio.Weapons.BulletInstance.EsitimateRange(speed, Math.Min(89f, angle));
                 }
@@ -387,13 +464,56 @@ namespace ER2Artillery
             return 0;
         }
 
+        internal static float MarkerMetres(Soldier player, Vector3 point, out bool adjusted)
+        {
+            adjusted = false;
+            if (Plugin.TerrainRange)
+            {
+                var seat = player.GetCurrentVehicleSeat();
+                var station = seat?.connectedTurret?.TryCast<TurretGun>();
+                var mount = seat?.GetSeatVehicle();
+                if (seat != null && seat.unitSet == player && Eligible(station, mount))
+                {
+                    // Use the very same sample as the sight, even if Unity
+                    // finished another increment of turret slew before repaint.
+                    if (hasContact && station == gun && operatorUnit == player && (Scoped || MapRange != null))
+                    {
+                        adjusted = true;
+                        return TerrainPrediction.Horizontal(launch, point);
+                    }
+                    var tip = TerrainPrediction.Muzzle(station, mount.name_id);
+                    if (tip)
+                    {
+                        adjusted = true;
+                        return TerrainPrediction.Horizontal(tip.position, point);
+                    }
+                }
+            }
+            return Vector3.Distance(player.transform.position, point);
+        }
+
         private static string RangeLabel()
         {
-            int metres = RangeMetres();
-            if (rangeLabel == null || metres != lastMetres)
+            bool terrain = Plugin.TerrainRange;
+            hasContact = false;
+            int reading = 0;
+            if (terrain)
             {
-                lastMetres = metres;
-                rangeLabel = metres > 0 ? $"Est. range   {metres} m" : "Est. range   --";
+                try
+                {
+                    hasContact = TerrainPrediction.TryRead(gun, out launch, out contact, vehicle.name_id);
+                    if (hasContact) reading = (int)Math.Round(TerrainPrediction.Horizontal(launch, contact) * 10f);
+                }
+                catch (Exception e) { Plugin.Report("Terrain range", e); }
+            }
+            else reading = GameRangeMetres();
+            if (rangeLabel == null || terrainLabel != terrain || reading != lastReading)
+            {
+                terrainLabel = terrain;
+                lastReading = reading;
+                rangeLabel = terrain
+                    ? (reading > 0 ? $"Terrain   {reading / 10f:0.0} m" : "Terrain   --")
+                    : (reading > 0 ? $"Est. range   {reading} m" : "Est. range   --");
             }
             return rangeLabel;
         }
@@ -401,16 +521,22 @@ namespace ER2Artillery
         internal static bool TryMapImpact(out Vector3 point)
         {
             point = default;
-            if (!adjustingMap || !MapControls.AimingOnMap || MapRange == null || lastMetres <= 0 || !gun) return false;
-            var muzzles = gun.selectedWeapon?.firePosMulti;
-            if (muzzles == null || muzzles.Length == 0 || !muzzles[0]) return false;
-            var muzzle = muzzles[0];
+            if (MapRange == null || lastReading <= 0 || !gun || terrainLabel != Plugin.TerrainRange) return false;
+            if (terrainLabel)
+            {
+                if (!hasContact || !MapControls.CanAimOnMap || !MiniMapGUI.MiniMapOpened) return false;
+                point = contact;
+                return true;
+            }
+            if (!adjustingMap || !MapControls.AimingOnMap) return false;
+            var muzzle = ReferenceMuzzle(gun, vehicle);
+            if (!muzzle) return false;
             var direction = muzzle.forward;
             float length = MathF.Sqrt(direction.x * direction.x + direction.z * direction.z);
             if (!float.IsFinite(length) || length < .0001f) return false;
             point = muzzle.position;
-            point.x += direction.x * lastMetres / length;
-            point.z += direction.z * lastMetres / length;
+            point.x += direction.x * lastReading / length;
+            point.z += direction.z * lastReading / length;
             return float.IsFinite(point.x) && float.IsFinite(point.z);
         }
 
@@ -433,15 +559,20 @@ namespace ER2Artillery
             pendingReadout = false;
             showAfter = Time.unscaledTime + .25f;
             string label = $"Traverse {angle.leftRight:0.00}°     Elevation {-angle.upDown:0.00}°";
-            int estimate = RangeMetres();
-            if (estimate > 0) label += $"     Range ~{estimate} m";
+            if (Plugin.TerrainRange) label += "     " + RangeLabel();
+            else
+            {
+                int estimate = GameRangeMetres();
+                if (estimate > 0) label += $"     Range ~{estimate} m";
+            }
             Plugin.Notify(label);
         }
 
         internal static bool InFlight => flight && RoundCamera.Active;
         internal static bool SightLatched(PlayerController pc, TurretGun station) =>
             keyboard && sight && controller == pc && gun == station;
-        internal static bool Scoped => keyboard && accepting && sight && !RoundCamera.Active &&
+        internal static bool Scoped => (keyboard ? accepting && sight : Plugin.TerrainRange && ScopeRange != null) &&
+            !RoundCamera.Active &&
             !MiniMapGUI.MiniMapOpened && !Plugin.Paused && controller &&
             controller == PlayerController.currentController && controller.IsAiming && gun;
 
@@ -514,9 +645,24 @@ namespace ER2Artillery
             // Sample the selected muzzle after mechanical slew, in the same
             // world frame as the camera. The requested angle may still be far
             // ahead of the tube, and a seat can start with a yaw offset.
-            var muzzles = weapon.selectedWeapon?.firePosMulti;
-            if (muzzles == null || muzzles.Length == 0 || !muzzles[0]) return;
-            var heading = muzzles[0].forward;
+            var muzzle = ReferenceMuzzle(weapon, vehicle);
+            if (!muzzle) return;
+            var heading = muzzle.forward;
+            // ER2 slews the two axes independently. The small correction can
+            // finish a few frames before the pitch. Show the accepted bearing
+            // during that interval only, and yield immediately to a new turn.
+            if (settlingRack is Vector2 goal && weapon == gun && Plugin.KeyboardAim)
+            {
+                var target = weapon.GetLookTargetRotation();
+                var actual = weapon.GetLookRotation();
+                if (target == null || actual == null || !weapon.yAxis ||
+                    target.leftRight != goal.x || target.upDown != goal.y ||
+                    (actual.leftRight == goal.x && actual.upDown == goal.y))
+                    settlingRack = null;
+                else
+                    heading = RackDirection(heading, weapon.yAxis.transform.rotation,
+                        goal.x - actual.leftRight, goal.y - actual.upDown);
+            }
             if (!HasBearing(heading))
             {
                 // At the vertical pole the tube has no reliable horizontal
@@ -541,7 +687,10 @@ namespace ER2Artillery
                 float pitch = MathF.Atan2(look.y, MathF.Sqrt(look.x * look.x + look.z * look.z)) * Mathf.Rad2Deg;
                 loggedSight = station;
                 loggedKeyboardMode = Plugin.KeyboardAim;
-                sightDepression = InitialDepression(position, level * Vector3.forward);
+                // Offshore turrets can be beyond ER2's terrain. Do not
+                // pitch the view toward an arbitrary point on the seabed.
+                sightDepression = vehicle && WeaponSupport.IsNaval(vehicle.name_id) && WeaponSupport.IsSalvo(vehicle.name_id)
+                    ? 0f : InitialDepression(position, level * Vector3.forward);
                 Plugin.Info($"Sight aligned (keyboard={loggedKeyboardMode}): bearing {barrelYaw:F2}, pitch {pitch:F2} to {-sightDepression:F2}, eye height {position.y:F2}.");
             }
             rotation = sightDepression > 0f

@@ -75,12 +75,19 @@ namespace ER2Artillery
 
         private sealed class DispersionSlider
         {
+            internal readonly string Label;
+            private readonly Func<int> read;
+            private readonly Action<int> write;
             private GameObject root;
             private Slider control;
             private Text valueText;
             private UnityAction<float> changed;
             private int displayed = -1;
 
+            internal DispersionSlider(string label, Func<int> read, Action<int> write)
+            { Label = label; this.read = read; this.write = write; }
+
+            internal bool Created => root is not null;
             internal bool Attached => root && root.transform.parent == content && control && valueText;
 
             internal float Create(float y)
@@ -90,7 +97,7 @@ namespace ER2Artillery
                 Il2CppSystem.Action<Text> caption = (Action<Text>)(text =>
                 {
                     title = text;
-                    text.text = "Artillery   Dispersion (%)";
+                    text.text = Label;
                 });
                 changed = (Action<float>)(_ =>
                 {
@@ -101,13 +108,13 @@ namespace ER2Artillery
                         if (float.IsFinite(current))
                         {
                             int selected = Math.Clamp((int)Math.Round(current), 0, 200);
-                            if (selected != Plugin.DispersionPercent) Plugin.DispersionPercent = selected;
+                            if (selected != read()) write(selected);
                         }
                         Refresh();
                     }
-                    catch (Exception e) { Plugin.Report("Artillery dispersion", e); }
+                    catch (Exception e) { Plugin.Report(Label, e); }
                 });
-                var row = new SettingSlider(caption, Plugin.DispersionPercent, changed, 0f, 200f, null, 1f, true);
+                var row = new SettingSlider(caption, read(), changed, 0f, 200f, null, 1f, true);
                 int before = content.childCount;
                 float next;
                 try { next = row.Create(content, y); }
@@ -173,7 +180,7 @@ namespace ER2Artillery
 
             internal void Refresh()
             {
-                int percent = Plugin.DispersionPercent;
+                int percent = read();
                 if (control.value != percent) control.SetValueWithoutNotify(percent);
                 if (displayed == percent) return;
                 // Leave the editable number free of units for SliderValueTyping.
@@ -199,11 +206,16 @@ namespace ER2Artillery
             new("Artillery   Crew deployment", () => Plugin.CrewEnabled, v => Plugin.CrewEnabled = v),
             new("Artillery   Keyboard aim", () => Plugin.KeyboardAim, v => Plugin.KeyboardAim = v),
             new("Artillery   Recoil affects aim", () => Plugin.RecoilAffectsAim, v => Plugin.RecoilAffectsAim = v),
-            new("Artillery   Map marker and controls", () => Plugin.MapMarkerEnabled, v => Plugin.MapMarkerEnabled = v)
+            new("Artillery   Map marker and controls", () => Plugin.MapMarkerEnabled, v => Plugin.MapMarkerEnabled = v),
+            new("Artillery   Terrain-adjusted range", () => Plugin.TerrainRange, v => Plugin.TerrainRange = v)
         };
-        private static DispersionSlider dispersion;
+        private static readonly DispersionSlider[] sliders =
+        {
+            new("Artillery   Single-shot dispersion (%)", () => Plugin.DispersionPercent, v => Plugin.DispersionPercent = v),
+            new("Artillery   Salvo dispersion (%)", () => Plugin.SalvoDispersionPercent, v => Plugin.SalvoDispersionPercent = v)
+        };
         private static RectTransform content;
-        private static int nativeCount, settleUntil, generation, retryAt;
+        private static int nativeCount, sliderCount, settleUntil, generation, retryAt;
         private static float originalHeight, expandedHeight;
         private static bool ready;
 
@@ -239,8 +251,8 @@ namespace ER2Artillery
             }
             if (ready)
             {
-                if (content.childCount != nativeCount + options.Length + (dispersion == null ? 0 : 1) ||
-                    (dispersion != null && (!dispersion.Attached || !Plugin.DispersionAvailable)) ||
+                if (content.childCount != nativeCount + options.Length + sliderCount ||
+                    (sliderCount != 0 && !Plugin.DispersionAvailable) ||
                     !Mathf.Approximately(content.sizeDelta.y, expandedHeight))
                 { Reset(); return; }
                 foreach (var option in options)
@@ -250,7 +262,12 @@ namespace ER2Artillery
                     bool enabled = option.Read();
                     if (option.Control.isOn != enabled) option.Control.SetIsOnWithoutNotify(enabled);
                 }
-                dispersion?.Refresh();
+                foreach (var slider in sliders)
+                {
+                    if (!slider.Created) continue;
+                    if (!slider.Attached) { Reset(); return; }
+                    slider.Refresh();
+                }
                 return;
             }
             if (nativeCount != content.childCount || !Mathf.Approximately(content.sizeDelta.y, originalHeight))
@@ -267,21 +284,22 @@ namespace ER2Artillery
                 foreach (var option in options) y = option.Create(y);
                 if (Plugin.DispersionAvailable)
                 {
-                    // A missing slider prefab must not hide the five switches.
-                    dispersion = new DispersionSlider();
-                    try { y = dispersion.Create(y); }
-                    catch (Exception e)
+                    // Keep the switches and the other slider usable if one
+                    // native row cannot be constructed on the current page.
+                    foreach (var slider in sliders)
                     {
-                        dispersion.Remove();
-                        dispersion = null;
-                        Plugin.Report("Gameplay dispersion layout", e);
+                        try { y = slider.Create(y); ++sliderCount; }
+                        catch (Exception e)
+                        {
+                            slider.Remove();
+                            Plugin.Report(slider.Label + " layout", e);
+                        }
                     }
                 }
                 expandedHeight = -y;
                 content.sizeDelta = new Vector2(content.sizeDelta.x, expandedHeight);
                 ready = true;
-                Plugin.Info(dispersion == null ? "Added five artillery switches to Gameplay." :
-                    "Added five artillery switches and a dispersion slider to Gameplay.");
+                Plugin.Info($"Added {options.Length} artillery switches and {sliderCount} dispersion sliders to Gameplay.");
             }
             catch (Exception e)
             {
@@ -298,11 +316,10 @@ namespace ER2Artillery
             bool restore = ready && content && Mathf.Approximately(content.sizeDelta.y, expandedHeight);
             ready = false;
             foreach (var option in options) option.Remove();
-            dispersion?.Remove();
-            dispersion = null;
+            foreach (var slider in sliders) slider.Remove();
             if (restore) content.sizeDelta = new Vector2(content.sizeDelta.x, originalHeight);
             content = null;
-            nativeCount = settleUntil = 0;
+            nativeCount = sliderCount = settleUntil = 0;
             originalHeight = expandedHeight = 0;
         }
     }

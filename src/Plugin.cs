@@ -9,11 +9,11 @@ using Photon.Pun;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: AssemblyVersion("0.7.5.0")]
-[assembly: AssemblyInformationalVersion("0.7.5-rc.1")]
+[assembly: AssemblyVersion("0.8.3.0")]
+[assembly: AssemblyInformationalVersion("0.8.3-beta.2")]
 namespace ER2Artillery
 {
-    [BepInPlugin(Id, "Artillery Crew", "0.7.5")]
+    [BepInPlugin(Id, "Artillery Crew", "0.8.3")]
     [BepInProcess("Easy Red 2.exe")]
     public sealed class Plugin : BasePlugin
     {
@@ -28,31 +28,59 @@ namespace ER2Artillery
         internal static readonly TargetMarker Marker = new();
         internal static readonly Deployment Deployment = new();
         private static ManualLogSource logger;
-        private static ConfigEntry<bool> follow, keyboardAim, crew, recoil, mapMarker;
-        private static ConfigEntry<int> dispersion;
-        private static int pendingDispersion = -1;
-        private static float saveDispersionAt;
+        private static ConfigEntry<bool> follow, keyboardAim, crew, recoil, mapMarker, terrainRange;
+        // Give each slider its own pending value. Dragging one must not
+        // postpone or overwrite a pending change to the other one.
+        private sealed class DispersionSetting
+        {
+            private readonly ConfigEntry<int> entry;
+            private readonly string label;
+            private int pending = -1;
+            private float saveAt;
+
+            internal DispersionSetting(ConfigEntry<int> entry, string label)
+            {
+                this.entry = entry;
+                this.label = label;
+                entry.Value = Math.Clamp(entry.Value, 0, 200);
+            }
+
+            internal int Percent
+            {
+                get => pending >= 0 ? pending : Math.Clamp(entry.Value, 0, 200);
+                set
+                {
+                    int percent = Math.Clamp(value, 0, 200);
+                    if (Percent == percent) return;
+                    pending = percent;
+                    saveAt = Time.realtimeSinceStartup + .25f;
+                }
+            }
+
+            internal void Save(bool force)
+            {
+                if (pending < 0 || (!force && Time.realtimeSinceStartup < saveAt)) return;
+                entry.Value = pending;
+                pending = -1;
+                Info($"{label} dispersion = {entry.Value}%");
+            }
+        }
+        private static DispersionSetting single, salvo;
         internal static bool DispersionAvailable { get; private set; }
         internal static int DispersionPercent
         {
-            get => pendingDispersion >= 0 ? pendingDispersion : Math.Clamp(dispersion?.Value ?? 100, 0, 200);
-            set
-            {
-                int percent = Math.Clamp(value, 0, 200);
-                if (DispersionPercent == percent) return;
-                // Apply changes immediately, but avoid a config rewrite for
-                // every intermediate position of a moving slider.
-                pendingDispersion = percent;
-                saveDispersionAt = Time.realtimeSinceStartup + .25f;
-            }
+            get => single?.Percent ?? 100;
+            set => single.Percent = value;
         }
-        internal static void SaveDispersion()
+        internal static int SalvoDispersionPercent
         {
-            if (pendingDispersion < 0 || dispersion == null) return;
-            int percent = pendingDispersion;
-            pendingDispersion = -1;
-            dispersion.Value = percent;
-            Info($"Artillery dispersion = {percent}%");
+            get => salvo?.Percent ?? 100;
+            set => salvo.Percent = value;
+        }
+        internal static void SaveDispersion(bool force = true)
+        {
+            single?.Save(force);
+            salvo?.Save(force);
         }
         internal static bool CrewEnabled
         {
@@ -67,6 +95,11 @@ namespace ER2Artillery
         {
             get => recoil.Value;
             set => recoil.Value = value;
+        }
+        internal static bool TerrainRange
+        {
+            get => terrainRange?.Value == true;
+            set => terrainRange.Value = value;
         }
         internal static bool MapMarkerEnabled
         {
@@ -108,7 +141,7 @@ namespace ER2Artillery
         {
             logger = Log;
             follow = Config.Bind("Camera", "FollowRounds", false,
-                "Follow your own artillery and mortar rounds through impact. Toggle with the Shell camera binding in solo battles.");
+                "Follow your own artillery and mortar rounds, including the lead projectile of a rocket or naval salvo. Toggle with the Shell camera binding in solo battles.");
             int request = Config.Bind("Camera", "RenderLimit", 0,
                 "Maximum flight view pixel count in 16:9 equivalents. 0 = automatic, 720, 1080 or 1440. Restart after editing. The main view is unchanged.").Value;
             int memory = 0;
@@ -125,9 +158,13 @@ namespace ER2Artillery
                 "Let the game change the gun's bearing and elevation when firing. Visual recoil is independent.");
             mapMarker = Config.Bind("Gameplay", "ArtilleryMap", true,
                 "Enable the private target, map zoom and drag, gun input lock and aim-on-map controls.");
-            dispersion = Config.Bind("Gameplay", "DispersionPercent", 10,
-                "Random spread of your mounted artillery and mortar shots. 0 = none, 10 = precise, 100 = game default, 200 = double.");
-            dispersion.Value = Math.Clamp(dispersion.Value, 0, 200);
+            terrainRange = Config.Bind("Gameplay", "TerrainAdjustedRange", false,
+                "Estimate the shell's first terrain contact. Gun and target distances use horizontal metres from the muzzle. Off keeps the game's range estimate and the original marker distance.");
+            // Keep the original key for existing users, including a saved 0%.
+            single = new DispersionSetting(Config.Bind("Gameplay", "DispersionPercent", 10,
+                "Single-barrel artillery and mounted mortars. 0 = no random spread, 100 = game default, 200 = double."), "Single-shot");
+            salvo = new DispersionSetting(Config.Bind("Gameplay", "SalvoDispersionPercent", 100,
+                "Rocket launchers and multi-barrel artillery. 0 = no random spread, 100 = game default, 200 = double."), "Salvo");
             Bindings.Bind(Config);
             var hooks = new Harmony(Id);
             // Missing input locks can leave a weapon live while the map or
@@ -151,7 +188,7 @@ namespace ER2Artillery
                 DispersionAvailable = true;
             }
             catch (Exception e) { Report("Artillery dispersion", e); }
-            Info("Artillery Crew 0.7.5 RC1 ready. Single player only. Bindings in Settings > Controls.");
+            Info("Artillery Crew 0.8.3 Public Beta 2 ready. BM-13 keyboard elevation correction. Single player only. Bindings in Settings > Controls.");
         }
         internal static void Leave(bool sameBattle = false)
         {
@@ -161,7 +198,7 @@ namespace ER2Artillery
         }
         internal static void Tick()
         {
-            if (pendingDispersion >= 0 && Time.realtimeSinceStartup >= saveDispersionAt) SaveDispersion();
+            SaveDispersion(force: false);
             var battle = BattleManager.instance;
             // A Steam connection is normal in solo play. Exclude actual online rounds.
             var match = battle ? MatchData.data : null;

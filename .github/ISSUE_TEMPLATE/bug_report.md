@@ -1,7 +1,7 @@
 ---
 name: Bug report / 问题反馈
 about: Report a reproducible issue with Artillery Crew / 反馈可以复现的模组问题
-title: "[Beta 1] "
+title: "[Beta 2] "
 ---
 
 English or Chinese is welcome. Please remove personal paths, account names and IDs from screenshots and log excerpts.

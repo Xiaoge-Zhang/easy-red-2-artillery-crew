@@ -35,6 +35,7 @@ namespace ER2Artillery
         internal static bool IsMortarId(string id) => id != null && Mortars.Contains(id.Trim());
 
         private const float ObserveSeconds = 1.6f;
+        private const float BatteryObserveSeconds = 4f, MaxHoldSeconds = 30f;
         private static RoundCamera instance;
         internal static bool Active => instance?.tracking == true;
         internal static Canvas FlightCanvas => Active ? instance.view.Overlay : null;
@@ -50,6 +51,11 @@ namespace ER2Artillery
         private const int OwnerWaitFrames = 2;
         private int expiredFrame;
         private float born, lastMove, returnAt, shotTime;
+        private float observeFor, impactAt, firingSpan;
+        private int salvoSequence;
+        // Only keep identities, never pooled objects. The camera stays on
+        // the lead impact even when later rounds land somewhere else.
+        private readonly Dictionary<IntPtr, float> trailingRounds = new();
         private Vector3 point, viewPosition;
         private FlightMotion motion;
         private Quaternion viewRotation;
@@ -104,6 +110,9 @@ namespace ER2Artillery
                 var user = __0.shooter;
                 if (!IsLocal(user)) return;
                 var seat = user.GetCurrentVehicleSeat();
+                var data = __0.bulletData;
+                if (!WeaponSupport.IsShell(data)) return;
+                TurretGun station = null;
                 string id;
                 if (seat == null)
                 {
@@ -113,20 +122,27 @@ namespace ER2Artillery
                 }
                 else
                 {
-                    var turret = seat.connectedTurret;
-                    if (!turret || turret.isAA || seat.unitSet != user) return;
+                    station = seat.connectedTurret?.TryCast<TurretGun>();
+                    if (!station || seat.unitSet != user) return;
                     var vehicle = seat.GetSeatVehicle();
                     if (!vehicle) return;
                     id = vehicle.name_id;
-                    if (!IsMortarId(id) && !IsArtilleryId(id)) return;
+                    if (!WeaponSupport.IsLocalRound(id, station, data)) return;
                 }
-                var data = __0.bulletData;
-                // Reject the secondary machine gun even on an accepted hull.
-                if (data == null || data.caliber < 30f || data.IsFlak() || data.IsTimeFuseFlak()) return;
                 // A reloaded gun can fire before the previous shell lands. Only
                 // a new launch can take over, never a repeated/older callback.
                 float time = __0.shootTime;
-                if (!float.IsFinite(time) || (instance.shell != null && time <= instance.shotTime)) return;
+                if (!float.IsFinite(time) || (instance.shell != null && time < instance.shotTime)) return;
+                if (station && WeaponSupport.IsSalvo(id) && !FireGuard.AllowFlight(station, user))
+                {
+                    if (Following(user, seat) && instance.shell != null &&
+                        instance.salvoSequence == FireGuard.SalvoSequence &&
+                        FireGuard.ContinuationFrame == Time.frameCount &&
+                        (__0.Pointer != instance.shell.Pointer || time != instance.shotTime))
+                        instance.RegisterTrailingRound(__0.Pointer, time);
+                    return;
+                }
+                if (instance.shell != null && time == instance.shotTime) return;
                 if (!instance.Start(user, seat, __0.startPosition, __0.startVelocity, id)) return;
                 instance.pendingMortars.Clear();
                 instance.shell = __0;
@@ -139,9 +155,16 @@ namespace ER2Artillery
         {
             try
             {
-                if (Active && !instance.impacted && instance.shell != null
-                    && instance.shell.Pointer == __instance.Pointer && instance.shotTime == __instance.shootTime)
+                if (!Active || instance.shell == null) return;
+                if (!instance.impacted && instance.shell.Pointer == __instance.Pointer &&
+                    instance.shotTime == __instance.shootTime)
                     instance.Impact(__3.point);
+                else if (instance.trailingRounds.TryGetValue(__instance.Pointer, out float time) &&
+                    time == __instance.shootTime && __instance.shooter == instance.shooter)
+                {
+                    instance.trailingRounds.Remove(__instance.Pointer);
+                    if (instance.impacted) instance.ExtendHold(Time.time);
+                }
             }
             catch (Exception e) { instance?.Fault(e); }
         }
@@ -207,6 +230,11 @@ namespace ER2Artillery
             bomb = null;
             impacted = false;
             returnAt = 0f;
+            observeFor = WeaponSupport.IsRocket(source) || WeaponSupport.IsNaval(source)
+                ? BatteryObserveSeconds : ObserveSeconds;
+            salvoSequence = WeaponSupport.IsSalvo(source) ? FireGuard.SalvoSequence : -1;
+            firingSpan = 0f;
+            trailingRounds.Clear();
             shooter = unit;
             firingSeat = seat;
             camera = sourceCamera;
@@ -222,6 +250,20 @@ namespace ER2Artillery
         private static bool Finite(Vector3 v) =>
             float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
 
+        private void RegisterTrailingRound(IntPtr pointer, float launched)
+        {
+            // Estimate the final arrival from the measured launch spacing.
+            // This also covers missed hit callbacks, including shots at sea.
+            trailingRounds[pointer] = launched;
+            firingSpan = Math.Max(firingSpan, launched - shotTime);
+            if (impacted) ExtendHold(impactAt + firingSpan);
+        }
+
+        private void ExtendHold(float arrival)
+        {
+            returnAt = Math.Min(impactAt + MaxHoldSeconds, Math.Max(returnAt, arrival + observeFor));
+        }
+
         private void Impact(Vector3 position)
         {
             RestoreTracer();
@@ -229,7 +271,8 @@ namespace ER2Artillery
             impacted = true;
             motion.Hit(point, Time.time);
             expiredFrame = -1;
-            returnAt = Time.time + ObserveSeconds;
+            impactAt = Time.time;
+            ExtendHold(impactAt + firingSpan);
             Plugin.Info($"Round camera impact after {Time.time - born:F2}s at {point.x:F1}, {point.y:F1}, {point.z:F1}");
         }
 
@@ -566,6 +609,7 @@ namespace ER2Artillery
             try { view.Reset(); }
             catch (Exception e) { Plugin.Warn("Camera cleanup: " + e.Message); }
             shell = null;
+            trailingRounds.Clear();
             pendingMortars.Clear();
             body = null;
             bomb = null;

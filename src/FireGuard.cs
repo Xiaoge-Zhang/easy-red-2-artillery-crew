@@ -18,6 +18,24 @@ namespace ER2Artillery
         private static IntPtr selectedSlot, request;
         private static float expires;
 
+        // Shoot starts at firePosMulti.Length. ShootCycled passes the original
+        // slot and counts down to one, independently of the player's trigger.
+        private static TurretGun salvoGun;
+        private static Soldier salvoOwner;
+        private static IntPtr salvoSlot;
+        private static int nextCycle, flightFrame, volleyReports;
+        internal static int SalvoSequence { get; private set; }
+        internal static int ContinuationFrame { get; private set; } = -1;
+
+        private static void ClearSalvo()
+        {
+            salvoGun = null;
+            salvoOwner = null;
+            salvoSlot = IntPtr.Zero;
+            nextCycle = 0;
+            flightFrame = -1;
+        }
+
         internal static bool Install(Harmony hooks)
         {
             var shoot = AccessTools.Method(typeof(TurretGun), "Shoot");
@@ -34,7 +52,9 @@ namespace ER2Artillery
             ready = held = false;
             sampleFrame = -1;
             selectedSlot = request = IntPtr.Zero;
-            reports = 0;
+            reports = volleyReports = 0;
+            ContinuationFrame = -1;
+            ClearSalvo();
         }
 
         internal static void Watch(Soldier soldier, Vehicle vehicle)
@@ -69,7 +89,7 @@ namespace ER2Artillery
                 }
                 if (gun is null)
                 {
-                    if (!AimControls.Eligible(station, mount)) { Reset(); return; }
+                    if (!WeaponSupport.IsStation(mount.name_id, station)) { Reset(); return; }
                     gun = station;
                     bool pending = gun.triggerPressed || gun.pressTriggerRequest;
                     if (member.IsPressingTrigger || member.pressTriggerRequest) member.SetGunTriggerPressed(false);
@@ -148,17 +168,63 @@ namespace ER2Artillery
             catch (Exception e) { Plugin.Report("Crew trigger", e); return true; }
         }
 
+        // Projectile.Shoot creates the bullet synchronously. Only the first
+        // tube can claim the camera, even if B ends the view mid-salvo.
+        internal static bool AllowFlight(TurretGun station, Soldier shooter)
+        {
+            if (station != salvoGun || shooter != salvoOwner || flightFrame != Time.frameCount ||
+                station.selectedWeapon?.Pointer != salvoSlot) return false;
+            flightFrame = -1;
+            return true;
+        }
+
+        // A player can also enter a gun without a deployment handoff.
+        private static void BeginSalvo(TurretGun station, Creature user, int cycles, TurretWeapon shot)
+        {
+            var shooter = Soldier.CurrentControlledSoldierOrNull();
+            if (!shooter || user != shooter) return;
+            var seat = shooter.GetCurrentVehicleSeat();
+            if (seat == null || seat.unitSet != shooter || seat.connectedTurret != station) return;
+            var vehicle = seat.GetSeatVehicle();
+            if (!vehicle || !WeaponSupport.IsSalvo(vehicle.name_id) ||
+                !WeaponSupport.IsActive(vehicle.name_id, station)) return;
+            var weapon = station.selectedWeapon;
+            if (weapon == null || (shot != null && shot.Pointer != weapon.Pointer) ||
+                cycles != weapon.firePosMulti?.Length) return;
+            salvoGun = station;
+            salvoOwner = shooter;
+            salvoSlot = weapon.Pointer;
+            ++SalvoSequence;
+            ContinuationFrame = -1;
+            nextCycle = cycles - 1;
+            flightFrame = Time.frameCount;
+            if (volleyReports++ < 3)
+                Plugin.Info($"Player salvo on {vehicle.name_id}: {cycles} tubes, camera enabled={Plugin.FollowEnabled}.");
+        }
+
         // This is the last common path for a direct trigger and a previously
         // queued launch. Do not merely hide an unwanted shot from the camera.
-        private static bool BeforeShot(TurretGun __instance, Creature __0, TurretWeapon __3)
+        private static bool BeforeShot(TurretGun __instance, Creature __0, int __1, bool __2, TurretWeapon __3)
         {
-            if (member is null || (gun is not null && gun != __instance)) return true;
+            if (__2 || !Plugin.InBattle || (member is null && __1 <= 1 && nextCycle == 0)) return true;
             try
             {
+                // Finish only the chain the local player already started.
+                // Do not spend a new trigger request on a later tube.
+                if (__1 > 0 && __1 == nextCycle && __instance == salvoGun &&
+                    __0 == salvoOwner && __3?.Pointer == salvoSlot)
+                {
+                    flightFrame = -1;
+                    // The final tube creates its bullet just after ClearSalvo.
+                    ContinuationFrame = Time.frameCount;
+                    if (--nextCycle == 0) ClearSalvo();
+                    return true;
+                }
                 bool allowed = Allowed(__instance, __0, __3);
                 if (!allowed && reports++ < 4) Plugin.Info($"Blocked unrequested shot on {mount.name_id}.");
                 if (gun == __instance && (!__0 || __0 == member) && (__3 == null || __3.Pointer == request))
                     request = IntPtr.Zero;
+                if (allowed && __1 > 1) BeginSalvo(__instance, __0, __1, __3);
                 return allowed;
             }
             catch (Exception e) { Plugin.Report("Crew shot", e); return true; }

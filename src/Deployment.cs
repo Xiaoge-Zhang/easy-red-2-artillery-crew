@@ -20,7 +20,7 @@ namespace ER2Artillery
             internal CrewTemplate Template;
             internal SpawnManager Source;
             internal float Ready, CheckEmptyAfter;
-            internal bool ObservedCrew;
+            internal bool ObservedCrew, ReplacementPending;
             internal int Request;
         }
 
@@ -63,6 +63,7 @@ namespace ER2Artillery
         private readonly List<DeploymentList.Entry> entries = new();
         private bool showList;
         private Battery requested, joining;
+        private int requestedSeat;
         private GameObject redeploySource, redeployCopy;
         private Button redeployButton;
         private UnityAction redeployClick;
@@ -94,8 +95,25 @@ namespace ER2Artillery
 
         private static bool Intact(Vehicle gun) => Survives(gun) && gun.gameObject.activeInHierarchy;
 
-        private static bool EligibleGun(Vehicle gun) =>
-            gun && (RoundCamera.IsArtilleryId(gun.name_id) || RoundCamera.IsMortarId(gun.name_id)) && !gun.IsAA();
+        // A launcher can share a vehicle with a driver, hull MG or conventional
+        // gun. A ship can have several independent gun crews. Only offer a
+        // verified firing station on these mounts, even on a scripted vehicle.
+        private static bool NeedsGunner(string id) => WeaponSupport.IsNaval(id) || WeaponSupport.IsRocket(id);
+
+        private static bool GunStation(string id, Seats seat) =>
+            seat != null && seat.connectedTurret && !seat.connectedTurret.isAA &&
+            WeaponSupport.IsStation(id, seat.connectedTurret.TryCast<TurretGun>());
+
+        private static bool EligibleGun(Vehicle gun)
+        {
+            if (!gun || !WeaponSupport.IsSupported(gun.name_id) || gun.IsAA()) return false;
+            if (!NeedsGunner(gun.name_id)) return true;
+            var seats = gun.seats;
+            if (seats == null) return false;
+            foreach (var seat in seats)
+                if (GunStation(gun.name_id, seat)) return true;
+            return false;
+        }
 
         private static bool Friendly(string faction, string other) =>
             !string.IsNullOrEmpty(other) && (faction == other || ResourcesManager.IsSameFaction(faction, other));
@@ -122,12 +140,13 @@ namespace ER2Artillery
 
         // Select a crew member actually on the gun first. A surviving crew member
         // who stepped off the gun is preferable to a duplicate replacement crew.
-        private static Soldier FindMember(Battery entry, out int seat, out bool occupied)
+        private static Soldier FindMember(Battery entry, out int seat, out bool occupied, int wantedSeat = -1)
         {
             seat = -1;
             occupied = false;
             var gun = entry.Gun;
             var seats = gun.seats;
+            bool gunnerOnly = NeedsGunner(entry.Label);
             Soldier selected = null;
             var primary = gun.MainTurretSeat;
             int best = -1;
@@ -141,6 +160,8 @@ namespace ER2Artillery
                     occupied = true;
                     if (!Friendly(entry.Faction, man.faction)) return null;
                     if (!man.IsAlive || man.IsInjured || !man.IsAI()) continue;
+                    if (wantedSeat >= 0 && i != wantedSeat) continue;
+                    if (gunnerOnly && !GunStation(entry.Label, station)) continue;
                     int rank = station.connectedTurret && !station.connectedTurret.isAA
                         ? (primary != null && station.Pointer == primary.Pointer ? 2 : 1) : 0;
                     if (rank > best) { selected = man; seat = i; best = rank; }
@@ -156,7 +177,7 @@ namespace ER2Artillery
                 if (!Living(man)) continue;
                 occupied = true;
                 if (!man.IsAlive || man.IsInjured || !man.IsAI() || !Friendly(entry.Faction, man.faction)) continue;
-                if (!man.GetCurrentVehicle()) return man;
+                if (!gunnerOnly && !man.GetCurrentVehicle()) return man;
             }
             return null;
         }
@@ -204,6 +225,8 @@ namespace ER2Artillery
                 row = new Battery { Gun = gun, Id = key, Faction = faction, Label = gun.name_id };
                 guns[key] = row;
                 Plugin.Info($"Battery found: {row.Label} #{key}, {faction}");
+                if (NeedsGunner(row.Label))
+                    Plugin.Info($"Battery #{key} at discovery: seats={gun.seats.Length}, locked={gun.IsLocked()}, crew present={crewHere}.");
             }
             if (source && !row.Source && Friendly(faction, source.GetFaction()))
             {
@@ -289,34 +312,69 @@ namespace ER2Artillery
             {
                 counts.TryGetValue(row.Label, out int n);
                 counts[row.Label] = ++n;
-                bool staffed = FindMember(row, out _, out _);
+                bool staffed = FindMember(row, out int gunnerSeat, out _);
+                string number = n > 1 ? " #" + n : "";
+                if (NeedsGunner(row.Label))
+                {
+                    // One battery and one replacement request per hull. Each
+                    // available ship turret has its own live takeover button.
+                    bool naval = WeaponSupport.IsNaval(row.Label);
+                    string label = MountLabel(row.Label) + number;
+                    if (!staffed) AddEntry(row, "Re-crew  " + label, false);
+                    else if (naval && WeaponSupport.IsSalvo(row.Label) && row.Gun.seats.Length > 1)
+                    {
+                        for (int i = 0; i < row.Gun.seats.Length; i++)
+                            if (FindMember(row, out _, out _, i))
+                                AddEntry(row, label + "  Turret " + (i + 1), true, i);
+                    }
+                    else AddEntry(row, label, true, gunnerSeat);
+                    continue;
+                }
                 string kind = RoundCamera.IsSpgId(row.Label) ? "SPG" :
                               RoundCamera.IsMortarId(row.Label) ? "Mortar" : "Artillery";
                 // Keep the native icon and the actual weapon name visible even
                 // when several examples of one gun share the same spawn list.
                 string name = row.Label.StartsWith(kind, StringComparison.OrdinalIgnoreCase)
                             ? row.Label : kind + "  " + row.Label;
-                if (n > 1) name += " #" + n;
-                if (!staffed) name = "Re-crew  " + row.Label + (n > 1 ? " #" + n : "");
-                entries.Add(new DeploymentList.Entry
-                {
-                    Id = row.Id, Gun = row.Gun, Label = name,
-                    Ready = staffed || (row.Gun.IsEmpty() && Now >= row.Ready),
-                    Click = () => requested = row
-                });
+                AddEntry(row, (staffed ? name : "Re-crew  " + row.Label) + number, staffed);
             }
+        }
+
+        private static string MountLabel(string id) => id.Trim().ToUpperInvariant() switch
+        {
+            "BATTLESHIP USA 1" => "Battleship 203 mm",
+            "BATTLESHIP GUN VARIANT" => "Naval gun 203 mm",
+            "TBTSK 150MM" => "Coastal gun 150 mm",
+            "WC 51 DODGE CARGO ROCKETS" => "Rockets  WC 51 Dodge",
+            "M-13_LAUNCHER" => "Rockets  M-13",
+            _ => (WeaponSupport.IsNaval(id) ? "Naval gun  " : "Rockets  ") + id
+        };
+
+        private void AddEntry(Battery row, string label, bool staffed, int seat = -1)
+        {
+            entries.Add(new DeploymentList.Entry
+            {
+                Id = row.Id, Gun = row.Gun, Label = label, Seat = seat,
+                Ready = staffed || (row.Gun.IsEmpty() && Now >= row.Ready),
+                Click = () => { requested = row; requestedSeat = seat; }
+            });
         }
 
         private static bool CanOffer(Battery row)
         {
             if (!Intact(row.Gun) || row.Gun.IsLocked() || !Friendly(BattleManager.PlayerFaction, row.Faction)) return false;
-            if (FindMember(row, out _, out bool occupied)) return true;
-            if (occupied || row.Template == null) return false;
-            // ER2 reports Civilian when the last occupant leaves. This is
-            // still the original mission gun. An unassigned prop never enters
-            // the registry. Wait for dead seats to clear before enabling it.
+            // Captures can change the owner's faction before seat references
+            // update. ER2 reports Civilian when the last occupant leaves an
+            // intact mission gun. Unassigned props never enter the registry.
             string team = row.Gun.GetVehicleFaction();
-            return Unassigned(team) || Friendly(row.Faction, team);
+            if (!Unassigned(team) && !Friendly(row.Faction, team)) return false;
+            if (NeedsGunner(row.Label) && !EligibleGun(row.Gun)) return false;
+            if (FindMember(row, out _, out bool occupied)) return true;
+            if (occupied || row.ReplacementPending || row.Template == null) return false;
+            // Avoid placing a surplus replacement soldier in open water or
+            // next to a full launcher when a custom squad exceeds capacity.
+            if (NeedsGunner(row.Label) && row.Template.Count > row.Gun.seats.Length) return false;
+            return true;
         }
 
         private static bool DeploymentOpen() =>
@@ -348,9 +406,10 @@ namespace ER2Artillery
             if (joining != null)
             {
                 var row = joining;
-                if (Now >= busyUntil || !Intact(row.Gun) || row.Gun.IsLocked())
+                if (Now >= busyUntil || !Intact(row.Gun) || row.Gun.IsLocked() ||
+                    !Friendly(faction, row.Faction))
                 { joining = null; busyUntil = 0; }
-                else if (FindMember(row, out int seat, out _) is Soldier member && member)
+                else if (FindMember(row, out int seat, out _) is Soldier member && member && CanOffer(row))
                 {
                     joining = null;
                     Join(row, member, seat);
@@ -362,7 +421,7 @@ namespace ER2Artillery
                 if (Now >= busyUntil && visible.Contains(choice) && CanOffer(choice))
                 {
                     ++selection;
-                    Choose(battle, choice);
+                    Choose(battle, choice, requestedSeat);
                 }
             }
             list.Update(entries, Now < busyUntil);
@@ -396,25 +455,34 @@ namespace ER2Artillery
             SquadSoldierLabel.BeginSpawnOnUnit(member, fail, null, seat >= 0 ? row.Gun : null, seat);
         }
 
-        private void Choose(BattleManager battle, Battery row)
+        private void Choose(BattleManager battle, Battery row, int wantedSeat)
         {
-            var member = FindMember(row, out int seat, out bool occupied);
+            var member = FindMember(row, out int seat, out bool occupied, wantedSeat);
+            // A disappearing gunner must never turn a turret click into a
+            // different takeover or a new replacement request.
+            if (wantedSeat >= 0 && !member) return;
             if (member) { Join(row, member, seat); return; }
-            if (occupied || Now < row.Ready || !row.Gun.IsEmpty() || !Intact(row.Gun) || row.Template == null) return;
+            if (occupied || row.ReplacementPending || Now < row.Ready ||
+                !row.Gun.IsEmpty() || !Intact(row.Gun) || row.Template == null) return;
             // Re-crew this exact vehicle using the mission's own unit definitions.
             // Use the game's AI spawn routine, then the same takeover as for a live crew.
             // Never ask a VehicleSpawner to produce another vehicle.
             int token = session, choice = selection;
             busyUntil = Now + 20;
             row.Ready = busyUntil;
+            // The menu can time out or close before the game's coroutine
+            // finishes. Never start another crew for an outstanding request.
+            row.ReplacementPending = true;
             int request = ++row.Request;
             Plugin.Info($"Replacing crew at {row.Label} #{row.Id} with {row.Template.Count} members ({row.Faction})");
             Action<Squad> ready = squad =>
             {
                 try
                 {
-                    if (token != session || request != row.Request || !Plugin.InBattle) return;
+                    if (request != row.Request) return;
                     ++row.Request;
+                    row.ReplacementPending = false;
+                    if (token != session || !Plugin.InBattle) return;
                     scanAt = 0;
                     row.Ready = 0;
                     if (squad != null)
@@ -438,7 +506,7 @@ namespace ER2Artillery
                     row.Template.Create(), row.Gun.transform.position, 2f, row.Gun, ready, -1);
                 battle.StartCoroutine(spawn);
             }
-            catch { row.Ready = busyUntil = 0; throw; }
+            catch { row.ReplacementPending = false; row.Ready = busyUntil = 0; throw; }
         }
 
         private void ClearRedeploy()

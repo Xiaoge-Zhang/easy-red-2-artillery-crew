@@ -325,10 +325,13 @@ namespace ER2Artillery
                 var seat = player.GetCurrentVehicleSeat();
                 var gun = seat?.GetSeatVehicle();
                 var station = seat?.connectedTurret;
+                var weapon = station ? station.TryCast<TurretGun>() : null;
                 var knee = seat == null ? player.GetHeldGun(0)?.TryCast<KneeMortar>() : null;
                 if (!knee && (!gun || seat.unitSet != player || (station && station.isAA) ||
                     (!station && !seat.isDriver) ||
-                    (!RoundCamera.IsArtilleryId(gun.name_id) && !RoundCamera.IsMortarId(gun.name_id))))
+                    !WeaponSupport.IsSupported(gun.name_id) ||
+                    ((WeaponSupport.IsRocket(gun.name_id) || WeaponSupport.IsNaval(gun.name_id)) &&
+                        !AimControls.Eligible(weapon, gun))))
                 {
                     // A soldier can also drag the M map on foot. Keep a held
                     // mouse button from becoming a shot on the next frame.
@@ -336,7 +339,6 @@ namespace ER2Artillery
                     if (DragHeld) waitForRelease = player;
                     return;
                 }
-                var weapon = station ? station.TryCast<TurretGun>() : null;
                 CanAimOnMap = weapon && !MiniMapGUI.Instance.overrideViewRect &&
                     !ArtillerySettings.Capturing && Application.isFocused && PlayerController.currentController &&
                     !PlayerGUI.IsChatOpen && !ResourcesManager.UsingTextBoxGUI() &&
@@ -385,7 +387,7 @@ namespace ER2Artillery
         }
         private static void ScopeReticle(ref Vector2 __0, ref float __1)
         {
-            if (!AimControls.Scoped) return;
+            if (!Plugin.KeyboardAim || !AimControls.Scoped) return;
             // Suppress the native barrel parallax and zeroing displacement.
             __0 = Vector2.zero;
             __1 = 0f;
