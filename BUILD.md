@@ -16,7 +16,7 @@ Use your own game installation. Launch it with BepInEx once and exit from the ma
 
 ## Compile
 
-1. Check out `v0.8.3-beta.2` in a separate folder. Open PowerShell there.
+1. Check out `v0.8.4-beta.2` in a separate folder. Open PowerShell there.
 2. In Steam, open **Easy Red 2 → Manage → Browse local files**. Copy the full path to the folder that contains `Easy Red 2.exe`.
 3. Review the build script and run the commands below. Paste the path without quotation marks when prompted.
 
@@ -36,10 +36,10 @@ The script compiles the 18 source files listed in `Build.ps1`. If you add a new 
 
 ## Verify the public beta
 
-The reference DLL reports product version `0.8.3-beta.2` and assembly version `0.8.3.0`. The in-game log calls this build **0.8.3 Public Beta 2**. The following check compares your build with the DLL inside the public beta ZIP.
+The reference DLL reports product version `0.8.4-beta.2` and assembly version `0.8.4.0`. The in-game log calls this build **0.8.4 Public Beta 2**. The following check compares your build with the DLL inside the public beta ZIP.
 
 ```powershell
-$expected = 'FE8BBB81D2C760BA8EF6613EBFFC5DB8913EFC2C13F784CEC2933718D4961FE7'
+$expected = 'D03CC92A8C73AE07167763BAA30792C8BB502189B63ADE9263C01DB42CD28149'
 (Get-FileHash -LiteralPath .\bin\ER2Artillery.dll -Algorithm SHA256).Hash -eq $expected
 ```
 

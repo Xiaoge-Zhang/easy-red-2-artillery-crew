@@ -1,6 +1,8 @@
 This mod was coded by AI (OpenAI Codex). I designed and playtested it. Codex also created the text and illustrations. No AI service is needed to play.
 
-## Artillery Crew · Public Beta 2 (0.8.3)
+## Artillery Crew · Public Beta 2 (0.8.4)
+
+**Fixed in 0.8.4** — With keyboard aim enabled, a naval turret now stays still when you first open the sight.
 
 **Artillery is the god of war—and this time, you're the gunner.**
 
@@ -23,7 +25,7 @@ Single-player only.
 1. Right-click Easy Red 2 in Steam → Manage → Browse local files.
 2. Download [BepInEx 6 Unity IL2CPP for Windows x64](https://builds.bepinex.dev/projects/bepinex_be) (tested with build 794).
 3. Extract its contents into the game folder. Launch the game once, wait for the main menu, then exit.
-4. Download the [Public Beta 2 player ZIP](https://github.com/Xiaoge-Zhang/easy-red-2-artillery-crew/releases/download/v0.8.3-beta.2/ArtilleryCrew-PublicBeta2-0.8.3-win-x64.zip) and extract it. With the game closed, copy `ER2Artillery.dll` into the game’s `BepInEx\plugins` folder. Replace the old DLL to update. Your settings carry over.
+4. Download the [Public Beta 2 player ZIP](https://github.com/Xiaoge-Zhang/easy-red-2-artillery-crew/releases/download/v0.8.4-beta.2/ArtilleryCrew-PublicBeta2-0.8.4-win-x64.zip) and extract it. With the game closed, copy `ER2Artillery.dll` into the game’s `BepInEx\plugins` folder. Replace the old DLL to update. Your settings carry over.
 
 If you already have BepInEx installed, skip directly to step 4.
 
@@ -39,7 +41,9 @@ Found a bug or have a suggestion? Open a [GitHub issue](https://github.com/Xiaog
 
 本模组由 AI（OpenAI Codex）编写。我设计并试玩了它。Codex 还创作了文字和插图。游玩时无需 AI 服务。
 
-## 炮兵小队 · 公开测试版 2（0.8.3）
+## 炮兵小队 · 公开测试版 2（0.8.4）
+
+**0.8.4 修复** — 接管舰炮时若已开启键盘瞄准，首次开镜后炮塔不会再自动向右转动。
 
 **火炮是战争之神——这一次，你就是炮手。**
 
@@ -60,7 +64,7 @@ Found a bug or have a suggestion? Open a [GitHub issue](https://github.com/Xiaog
 1. 在 Steam 库中右键点击 Easy Red 2 → 管理 → 浏览本地文件。
 2. 下载 [BepInEx 6 Unity IL2CPP Windows x64 版](https://builds.bepinex.dev/projects/bepinex_be)（实测使用第 794 版）。
 3. 将压缩包内的所有文件解压至游戏根目录，启动游戏，进入主菜单后退出。
-4. 下载并解压[公开测试版 2 玩家安装包](https://github.com/Xiaoge-Zhang/easy-red-2-artillery-crew/releases/download/v0.8.3-beta.2/ArtilleryCrew-PublicBeta2-0.8.3-win-x64.zip)。退出游戏，将 `ER2Artillery.dll` 放入游戏目录的 `BepInEx\plugins` 文件夹。更新时替换旧版 DLL，原有设置会保留。
+4. 下载并解压[公开测试版 2 玩家安装包](https://github.com/Xiaoge-Zhang/easy-red-2-artillery-crew/releases/download/v0.8.4-beta.2/ArtilleryCrew-PublicBeta2-0.8.4-win-x64.zip)。退出游戏，将 `ER2Artillery.dll` 放入游戏目录的 `BepInEx\plugins` 文件夹。更新时替换旧版 DLL，原有设置会保留。
 
 如果已经安装了 BepInEx，可直接从第 4 步开始。
 

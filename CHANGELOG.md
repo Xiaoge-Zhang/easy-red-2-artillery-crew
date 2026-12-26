@@ -1,5 +1,10 @@
 # Artillery Crew
 
+## Public Beta 2 · 0.8.4
+
+- **Naval gun fix** — When keyboard aim was already on, a naval turret could keep turning right as you opened the sight for the first time. The turret now holds its position when you take over. You can aim immediately without toggling F7 off and on.
+- **舰炮修复** — 修复了已开启键盘瞄准时，接管舰炮后首次开镜，炮塔会持续自动右转的问题。现在接管时炮塔会保持原位，无需再按两次 F7。
+
 ## Artillery Crew — Public Beta 2 (0.8.3)
 
 - **Terrain-Adjusted Range Estimation** — Added an optional range calculation that accounts for elevation differences. The map marker and scope now use the same distance measurement, allowing you to adjust your gun's elevation until both readings match.

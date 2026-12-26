@@ -1,11 +1,16 @@
 ﻿ARTILLERY CREW  ·  炮兵小队
-Easy Red 2  |  Public Beta 2  |  0.8.3  |  Single player only
+Easy Red 2  |  Public Beta 2  |  0.8.4  |  Single player only
 简体中文说明见下半部分
 
-UPDATING FROM BETA 1
-Close the game and replace BepInEx\plugins\ER2Artillery.dll with the copy in
-this ZIP. Keep only one copy. Your settings carry over. The old dispersion
-value now applies to single shots. Salvos start at 100% of the game's spread.
+NAVAL GUN FIX
+With keyboard aim already on, a naval turret now holds its position when
+you first open the sight. You can aim without toggling F7 off and on.
+
+UPDATING
+Close Easy Red 2. Replace BepInEx\plugins\ER2Artillery.dll with the copy
+in this ZIP. Keep just one copy. Your settings carry over.
+If upgrading from Beta 1, your existing spread applies to single shots.
+Salvos start at 100% of the game's original spread.
 
 FIRST INSTALL
 1. Close Easy Red 2. In Steam, right-click the game → Manage → Browse local
@@ -51,11 +56,15 @@ Code written by AI (OpenAI Codex).
 
 ─────────────────────────────────────────────────────────────────────
 
-炮兵小队  ·  公开测试版 2  ·  0.8.3  ·  仅限单人模式
+炮兵小队  ·  公开测试版 2  ·  0.8.4  ·  仅限单人模式
 
-从上一版更新
+舰炮修复
+如果接管舰炮时已开启键盘瞄准，首次开镜后炮塔不会再自动右转，无需再按两次 F7。
+
+更新
 退出游戏，用压缩包里的新版 DLL 替换游戏目录中的 BepInEx\plugins\ER2Artillery.dll。
-只保留一份 DLL。原有设置会保留，旧版的散布值沿用于单发火炮，齐射散布默认使用原版的 100%。
+只保留一份 DLL，原有设置会保留。从公开测试版 1 升级时，旧版散布值沿用于单发火炮，
+齐射散布默认使用原版的 100%。
 
 首次安装
 1. 退出游戏，在 Steam 库中右键点击 Easy Red 2 → 管理 → 浏览本地文件，

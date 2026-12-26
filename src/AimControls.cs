@@ -17,6 +17,7 @@ namespace ER2Artillery
         private static Vehicle vehicle;
         private static PlayerController controller;
         private static bool keyboard, flight, sight, issuing, accepting, pendingReadout;
+        private static bool navalHandoff, loggedHandoff;
         private static Vector2 cameraStep;
         private static TurretGun returningGun;
         private static PlayerController returningController;
@@ -80,6 +81,7 @@ namespace ER2Artillery
             vehicle = null;
             controller = null;
             keyboard = flight = sight = issuing = accepting = adjustingMap = wasOnMap = false;
+            navalHandoff = loggedHandoff = false;
             sightPivot = null;
             settlingRack = null;
             checkedPivot = false;
@@ -149,6 +151,11 @@ namespace ER2Artillery
                 sight = pc.IsAiming;
             }
             bool wasSteering = keyboard && accepting;
+            if (!keyboard && Plugin.KeyboardAim && eligible)
+            {
+                navalHandoff = WeaponSupport.IsNaval(mount.name_id);
+                loggedHandoff = false;
+            }
             keyboard = Plugin.KeyboardAim && eligible;
             wasOnMap = MiniMapGUI.MiniMapOpened;
             accepting = ready && keys != null;
@@ -303,8 +310,39 @@ namespace ER2Artillery
             if (float.IsFinite(pitch)) input += new Vector2(pitch, yaw);
         }
 
+        // Blocking new mouse/AI commands doesn't clear a turn already queued
+        // on the mount. Seat setup can also deliver its target after the first
+        // Update, as the sight opens. Hold the actual local axes until the
+        // player gives the gun its first command. Never move the camera or
+        // assign the mutable current rotation object to the target.
+        private static bool HoldNavalHandoff()
+        {
+            var actual = gun.currentRotation;
+            var target = gun.targetRotation;
+            if (actual == null || target == null) return false;
+            float yaw = actual.leftRight, pitch = actual.upDown;
+            if (!float.IsFinite(yaw) || !float.IsFinite(pitch)) return false;
+            if (target.leftRight == yaw && target.upDown == pitch) return true;
+            if (!loggedHandoff)
+            {
+                loggedHandoff = true;
+                Plugin.Info($"Naval keyboard handoff on {vehicle.name_id}: holding ({yaw:F2}, {pitch:F2}), discarded target ({target.leftRight:F2}, {target.upDown:F2}).");
+            }
+            target.leftRight = yaw;
+            target.upDown = pitch;
+            return true;
+        }
+
+        // With native aim recoil enabled, a shot can be the first intentional
+        // change to the gun's target, even before any traverse or elevation.
+        internal static void BeforeNativeRecoil(TurretGun station)
+        {
+            if (navalHandoff && station == gun) navalHandoff = false;
+        }
+
         private static void Steer()
         {
+            if (keyboard && navalHandoff && !HoldNavalHandoff()) return;
             bool fine = Bindings.Held(BindAction.Fine);
             float click = fine ? Fine : Coarse;
             float right = click * ReadAxis(ref traverse, BindAction.Right, BindAction.Left);
@@ -402,7 +440,11 @@ namespace ER2Artillery
             if (after == null) return;
             float dx = Mathf.DeltaAngle(yaw, after.leftRight);
             float dy = after.upDown - pitch;
-            if (dx != 0f || dy != 0f) settlingRack = null;
+            if (dx != 0f || dy != 0f)
+            {
+                navalHandoff = false;
+                settlingRack = null;
+            }
             if (steady && dy != 0f && Math.Abs(dx - correction) < .0001f)
                 settlingRack = new Vector2(after.leftRight, after.upDown);
             if (adjustingMap)

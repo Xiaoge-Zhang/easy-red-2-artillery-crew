@@ -9,11 +9,11 @@ using Photon.Pun;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: AssemblyVersion("0.8.3.0")]
-[assembly: AssemblyInformationalVersion("0.8.3-beta.2")]
+[assembly: AssemblyVersion("0.8.4.0")]
+[assembly: AssemblyInformationalVersion("0.8.4-beta.2")]
 namespace ER2Artillery
 {
-    [BepInPlugin(Id, "Artillery Crew", "0.8.3")]
+    [BepInPlugin(Id, "Artillery Crew", "0.8.4")]
     [BepInProcess("Easy Red 2.exe")]
     public sealed class Plugin : BasePlugin
     {
@@ -188,7 +188,7 @@ namespace ER2Artillery
                 DispersionAvailable = true;
             }
             catch (Exception e) { Report("Artillery dispersion", e); }
-            Info("Artillery Crew 0.8.3 Public Beta 2 ready. BM-13 keyboard elevation correction. Single player only. Bindings in Settings > Controls.");
+            Info("Artillery Crew 0.8.4 Public Beta 2 ready. Naval keyboard handoff correction. Single player only. Bindings in Settings > Controls.");
         }
         internal static void Leave(bool sameBattle = false)
         {

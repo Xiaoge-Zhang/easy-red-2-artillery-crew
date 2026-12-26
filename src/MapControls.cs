@@ -424,7 +424,12 @@ namespace ER2Artillery
         {
             try
             {
-                if (!Plugin.InBattle || Plugin.RecoilAffectsAim || !__instance || __instance.isAA || __0 == null) return true;
+                if (!Plugin.InBattle || !__instance || __instance.isAA || __0 == null) return true;
+                if (Plugin.RecoilAffectsAim)
+                {
+                    AimControls.BeforeNativeRecoil(__instance);
+                    return true;
+                }
                 var player = Soldier.CurrentControlledSoldierOrNull();
                 if (!player || !player.IsAlive || player.HasSurrended()) return true;
                 var seat = player.GetCurrentVehicleSeat();
