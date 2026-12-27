@@ -1,3 +1,13 @@
+## AI Disclosure
+
+I designed and playtested this mod. OpenAI Codex wrote the code and helped with the text and artwork. No AI service is needed to play.
+
+## AI 使用说明
+
+本模组由我设计并实机测试，AI（OpenAI Codex）编写代码并协助制作文字和插图。游玩时无需 AI 服务。
+
+---
+
 ## Artillery Crew · Public Beta 3 (0.9.0)
 
 **Artillery is the god of war—and this time, you’re the gunner.** Spot your last hit, measure the miss, and correct the next salvo.
@@ -13,8 +23,6 @@
 - **Choose your spread.** Adjust single shots and salvos separately from 0% to 200%. At 100% you get the original spread. You can also choose whether recoil shifts your aim.
 
 **Single player only.** Customize features in Settings → Gameplay and remap keys in Settings → Controls. F2 toggles the control reminders. In Settings → Gameplay, impact markers, cursor distance and post-impact zoom default to on. Directional correction defaults to off.
-
-I designed and playtested this mod. OpenAI Codex wrote the code and helped with the text and artwork. No AI service is needed to play.
 
 ## Installation
 
@@ -42,8 +50,6 @@ Found a bug? Open a [GitHub issue](https://github.com/Xiaoge-Zhang/easy-red-2-ar
 - **自定义散布。** 单发与齐射的散布可分别调至 0%–200%，100% 为原版散布。还可选择是否让后坐力影响瞄准。
 
 **仅限单人模式。** 在“设置 → 游戏设置”中调整各项功能，在“设置 → 按键设置”中自定义按键。按 F2 显示或隐藏按键提示。 在“设置 → 游戏设置”中，落点标记、光标测距和命中后拉远镜头默认开启，方向修正默认关闭。
-
-本模组由我设计并实机测试，AI（OpenAI Codex）编写代码并协助制作文字和插图。游玩时无需 AI 服务。
 
 ## 安装与更新
 
