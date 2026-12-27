@@ -4,7 +4,7 @@ These instructions are for contributors. Players can install the compiled DLL fr
 
 ## Build requirements
 
-| Component | Public Beta 3 reference build |
+| Component | Public Beta 4 reference build |
 | --- | --- |
 | Easy Red 2 | Windows x64, Steam build 27471949, game version 2.1.2 |
 | Unity | 2022.3.62f3, IL2CPP |
@@ -16,7 +16,7 @@ Use your own game installation. Launch it with BepInEx once and exit from the ma
 
 ## Compile
 
-1. Check out `v0.9.0-beta.3` in a separate folder. Open PowerShell there.
+1. Check out `v0.9.6-beta.4` in a separate folder. Open PowerShell there.
 2. In Steam, open **Easy Red 2 → Manage → Browse local files**. Copy the full path to the folder that contains `Easy Red 2.exe`.
 3. Review the build script and run the commands below. Paste the path without quotation marks when prompted.
 
@@ -32,14 +32,16 @@ $csc = Read-Host 'Path to csc.exe'
 .\Build.ps1 -GameRoot $game -Compiler $csc
 ```
 
-The script compiles the 18 source files listed in `Build.ps1`. If you add a new source file under `src`, include it in that list. The script writes `bin\ER2Artillery.dll` and prints its SHA-256 hash. Installation is a separate step.
+The build embeds two original stereo clips from Audio (16-bit little-endian PCM, 24 kHz). Keep both files in the checkout. The game supplies its own explosion sounds during play.
+
+The script compiles the 23 source files listed in `Build.ps1`. If you add a new source file under `src`, include it in that list. The script writes `bin\ER2Artillery.dll` and prints its SHA-256 hash. Installation is a separate step.
 
 ## Verify the public beta
 
-The reference DLL reports product version `0.9.0-beta.3` and assembly version `0.9.0.0`. The in-game log calls this build **0.9.0 Public Beta 3**. The following check compares your build with the DLL inside the public beta ZIP.
+The reference DLL reports product version `0.9.6-beta.4` and assembly version `0.9.6.0`. The in-game log calls this build **0.9.6 Public Beta 4**. The following check compares your build with the DLL inside the public beta ZIP.
 
 ```powershell
-$expected = 'E7B3F0A7B9F163A5C17F51A950A4FC295087C310733D2B5238AAA8E6E0CE5E23'
+$expected = '434F691428A85B19594954588915F8BA4BF114058E085C5093B8C1861CA704E7'
 (Get-FileHash -LiteralPath .\bin\ER2Artillery.dll -Algorithm SHA256).Hash -eq $expected
 ```
 

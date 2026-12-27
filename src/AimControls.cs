@@ -18,6 +18,8 @@ namespace ER2Artillery
         private static PlayerController controller;
         private static bool keyboard, flight, sight, issuing, accepting, pendingReadout;
         private static bool navalHandoff, loggedHandoff;
+        private static bool pauseHold, checkResume, loggedRestore;
+        private static (IntPtr seat, IntPtr slot, Vector2 actual, Vector2 target)? lastAim;
         private static Vector2 cameraStep;
         private static TurretGun returningGun;
         private static PlayerController returningController;
@@ -82,6 +84,8 @@ namespace ER2Artillery
             controller = null;
             keyboard = flight = sight = issuing = accepting = adjustingMap = wasOnMap = false;
             navalHandoff = loggedHandoff = false;
+            pauseHold = checkResume = loggedRestore = false;
+            lastAim = null;
             sightPivot = null;
             settlingRack = null;
             checkedPivot = false;
@@ -106,10 +110,11 @@ namespace ER2Artillery
                 else if (Plugin.Paused) returnFrame = Time.frameCount;
             }
             var keys = Keyboard.current;
-            bool ready = !Plugin.Paused && !ArtillerySettings.Capturing && Application.isFocused && !MiniMapGUI.MiniMapOpened &&
+            bool paused = Plugin.Paused || Pause.IsPaused();
+            bool ready = !paused && !ArtillerySettings.Capturing && Application.isFocused && !MiniMapGUI.MiniMapOpened &&
                          !PlayerGUI.IsChatOpen && !ResourcesManager.UsingTextBoxGUI();
             bool toggle = ready && !RoundCamera.Active && Bindings.Down(BindAction.Mode);
-            bool mapAim = MapControls.AimingOnMap && MiniMapGUI.MiniMapOpened;
+            bool mapAim = !paused && MapControls.AimingOnMap && MiniMapGUI.MiniMapOpened;
             bool terrainMap = Plugin.TerrainRange && MapControls.CanAimOnMap && MiniMapGUI.MiniMapOpened;
             bool observe = terrainMap || (Plugin.TerrainRange && ready && !Plugin.KeyboardAim &&
                 PlayerController.currentController && PlayerController.currentController.IsAiming);
@@ -173,18 +178,35 @@ namespace ER2Artillery
                 ClearSteps();
                 adjustingMap = mapAim;
             }
-            if (adjustingMap && !following && eligible)
+            // Some menu transitions release pause before input focus returns.
+            // Keep the previous command until gameplay or the map takes over.
+            bool hold = keyboard && (paused || (pauseHold && !accepting && !wasOnMap && keys != null));
+            if (hold && !pauseHold) loggedRestore = false;
+            if (keyboard && (hold || pauseHold || checkResume))
+                RestorePausedAim(seat, hold);
+            checkResume = pauseHold && !hold && keyboard;
+            pauseHold = hold;
+            if (paused || hold) { ClearSteps(); return; }
+
+            UpdateSteering(eligible, observe, terrainMap);
+            if (keyboard) RememberAim(seat);
+        }
+
+        private static void UpdateSteering(bool eligible, bool observe, bool terrainMap)
+        {
+            var pc = controller;
+            if (adjustingMap && !flight && eligible)
             {
                 Steer();
                 MapRange = RangeLabel();
                 return;
             }
-            if (following || !accepting || !keyboard)
+            if (flight || !accepting || !keyboard)
             {
                 ClearSteps();
                 // Passive range only. Mouse aiming and map browsing must never
                 // acquire the keyboard sight latch, steering or fire bindings.
-                if (observe && !following && eligible)
+                if (observe && !flight && eligible)
                 {
                     if (terrainMap) MapRange = RangeLabel();
                     else if (pc.IsAiming) ScopeRange = RangeLabel();
@@ -222,6 +244,54 @@ namespace ER2Artillery
 
             Steer();
             Readout();
+        }
+
+        // ER2 mutates the two LookParameters in place. Keep values from before
+        // the menu opens, including any travel left in the last keyboard click.
+        private static void RememberAim(Seats seat)
+        {
+            lastAim = null;
+            var slot = gun.selectedWeapon;
+            var actual = gun.currentRotation;
+            var target = gun.targetRotation;
+            if (slot == null || actual == null || target == null) return;
+            var a = new Vector2(actual.leftRight, actual.upDown);
+            var t = new Vector2(target.leftRight, target.upDown);
+            if (float.IsFinite(a.x) && float.IsFinite(a.y) && float.IsFinite(t.x) && float.IsFinite(t.y))
+                lastAim = (seat.Pointer, slot.Pointer, a, t);
+        }
+
+        private static void RestorePausedAim(Seats seat, bool hold)
+        {
+            // Tick has already validated the operator, controller, gun and mount.
+            // A different seat or selected weapon must never inherit these angles.
+            if (lastAim is not { } saved || saved.seat != seat.Pointer ||
+                gun.selectedWeapon?.Pointer != saved.slot)
+            {
+                lastAim = null;
+                if (hold) RememberAim(seat);
+                return;
+            }
+            var actual = gun.currentRotation;
+            var target = gun.targetRotation;
+            if (actual == null || target == null) return;
+            bool retargeted = target.leftRight != saved.target.x || target.upDown != saved.target.y;
+            // Check once more for a native write after the first resumed Update.
+            // If the goal is unchanged, allow normal mechanical travel to continue.
+            if (!retargeted)
+            {
+                if (actual.leftRight == saved.actual.x && actual.upDown == saved.actual.y) return;
+                if (!hold && !pauseHold && !saved.actual.Equals(saved.target)) return;
+            }
+            actual.leftRight = saved.actual.x;
+            actual.upDown = saved.actual.y;
+            target.leftRight = saved.target.x;
+            target.upDown = saved.target.y;
+            if (!loggedRestore)
+            {
+                loggedRestore = true;
+                Plugin.Info($"Restored keyboard aim after pause on {vehicle.name_id}: traverse {saved.actual.x:F2}, elevation {-saved.actual.y:F2}.");
+            }
         }
 
         private static bool SameOperator(Soldier player, PlayerController pc, TurretGun station)
@@ -337,7 +407,10 @@ namespace ER2Artillery
         // change to the gun's target, even before any traverse or elevation.
         internal static void BeforeNativeRecoil(TurretGun station)
         {
-            if (navalHandoff && station == gun) navalHandoff = false;
+            if (station != gun) return;
+            navalHandoff = false;
+            // A shot after Update can legitimately change both axes.
+            lastAim = null;
         }
 
         private static void Steer()
@@ -752,8 +825,22 @@ namespace ER2Artillery
              operatorUnit.GetCurrentVehicleSeat()?.connectedTurret == gun));
         internal static bool HoldsSight(PlayerController pc) =>
             (InFlight || KeepKeyboardAim) && controller == pc;
+        // Suspend input while the menu owns the controls, but never let its
+        // cursor drive the barrel. Native updates can run before our Update on
+        // both edges, so check the live and last sampled pause states.
+        private static bool HoldsKeyboardGun
+        {
+            get
+            {
+                if (!keyboard) return false;
+                if (!pauseHold && !Plugin.Paused && !Pause.IsPaused()) return KeepKeyboardAim;
+                return Plugin.InBattle && Plugin.KeyboardAim && SameOperator(operatorUnit, controller, gun) &&
+                    vehicle && operatorUnit.GetCurrentVehicleSeat().GetSeatVehicle() == vehicle &&
+                    Eligible(gun, vehicle);
+            }
+        }
         internal static bool HoldsTurret(Turret station) =>
-            !issuing && (((InFlight || KeepKeyboardAim) && gun == station) ||
+            !issuing && ((gun == station && (InFlight || HoldsKeyboardGun)) ||
                 (returningGun && returningGun == station && Time.frameCount - returnFrame <= 1 &&
                  SameOperator(returningPlayer, returningController, returningGun)));
         internal static bool HoldsVehicle(Vehicle mount) =>

@@ -9,11 +9,11 @@ using Photon.Pun;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: AssemblyVersion("0.9.0.0")]
-[assembly: AssemblyInformationalVersion("0.9.0-beta.3")]
+[assembly: AssemblyVersion("0.9.6.0")]
+[assembly: AssemblyInformationalVersion("0.9.6-beta.4")]
 namespace ER2Artillery
 {
-    [BepInPlugin(Id, "Artillery Crew", "0.9.0")]
+    [BepInPlugin(Id, "Artillery Crew", "0.9.6")]
     [BepInProcess("Easy Red 2.exe")]
     public sealed class Plugin : BasePlugin
     {
@@ -28,7 +28,7 @@ namespace ER2Artillery
         internal static readonly TargetMarker Marker = new();
         internal static readonly Deployment Deployment = new();
         private static ManualLogSource logger;
-        private static ConfigEntry<bool> follow, keyboardAim, crew, recoil, mapMarker, terrainRange;
+        private static ConfigEntry<bool> follow, spatialAudio, keyboardAim, crew, recoil, mapMarker, terrainRange;
         private static ConfigEntry<bool> impactMarkers, cursorCorrection, directionalCorrection, postImpactZoom;
         // Give each slider its own pending value. Dragging one must not
         // postpone or overwrite a pending change to the other one.
@@ -118,6 +118,11 @@ namespace ER2Artillery
             get => directionalCorrection?.Value ?? false;
             set => directionalCorrection.Value = value;
         }
+        internal static bool SpatialAudio
+        {
+            get => spatialAudio?.Value ?? true;
+            set => spatialAudio.Value = value;
+        }
         internal static bool PostImpactZoom
         {
             get => postImpactZoom?.Value ?? true;
@@ -164,8 +169,11 @@ namespace ER2Artillery
             logger = Log;
             follow = Config.Bind("Camera", "FollowRounds", false,
                 "Follow your own artillery and mortar rounds, including the lead projectile of a rocket or naval salvo. Toggle with the Shell camera binding in solo battles.");
+            // Preserve the existing preference when upgrading from spatial audio alone.
+            spatialAudio = Config.Bind("Camera", "SpatialAudio", true,
+                "Shell camera audio. Hear the battlefield and impacts from the camera, plus air rush and a descent whistle. Turn off to keep the gunner's audio.");
             postImpactZoom = Config.Bind("Camera", "PostImpactZoom", true,
-                "Pull the shell camera back after impact to show the spread of a salvo. Turn off to keep the original close view.");
+                "Pull back after impact, then descend for a single shot or follow the spread of a salvo. Turn off to keep the close view.");
             int request = Config.Bind("Camera", "RenderLimit", 0,
                 "Maximum flight view pixel count in 16:9 equivalents. 0 = automatic, 720, 1080 or 1440. Restart after editing. The main view is unchanged.").Value;
             int memory = 0;
@@ -218,13 +226,14 @@ namespace ER2Artillery
                 DispersionAvailable = true;
             }
             catch (Exception e) { Report("Artillery dispersion", e); }
-            Info("Artillery Crew 0.9.0 Public Beta 3 ready. Impact markers, cursor correction and adaptive camera zoom. Single player only. Bindings in Settings > Controls.");
+            Info($"Artillery Crew 0.9.6 Public Beta 4 ready. Shell camera audio = {SpatialAudio}. Single player only. Bindings in Settings > Controls.");
         }
         internal static void Leave(bool sameBattle = false)
         {
             InBattle = Paused = false;
             battleId = 0; side = null;
-            FireGuard.Reset(); AimControls.Reset(); MapControls.Reset(); Camera.Reset(); Marker.Reset(); Deployment.Reset(sameBattle); GunnerHints.Reset();
+            Camera.Reset();
+            FireGuard.Reset(); AimControls.Reset(); MapControls.Reset(); Marker.Reset(); Deployment.Reset(sameBattle); GunnerHints.Reset();
         }
         internal static void Tick()
         {
@@ -340,9 +349,9 @@ namespace ER2Artillery
         public void OnGUI() { try { Plugin.Draw(); } catch (Exception e) { Plugin.Report("GUI", e); } }
         public void OnDisable()
         {
+            if (Plugin.InBattle) Plugin.Leave();
             GameplayOptions.Reset();
             ArtillerySettings.Reset();
-            if (Plugin.InBattle) Plugin.Leave();
             Plugin.SaveDispersion();
         }
     }

@@ -11,32 +11,64 @@ namespace ER2Artillery
     // its asynchronous layout. Page identity is independent of the language.
     internal static class GameplayOptions
     {
-        private sealed class Option
+        // Use one heading for the whole section. Size each caption against
+        // its actual label column, which is narrower on the slider prefab.
+        private const float HeadingHeight = 32f;
+        private static GameObject heading;
+
+        private abstract class Row
         {
             internal readonly string Label;
+            internal Text Title;
+            internal int NativeSize { get; private set; }
+            private float fittedWidth;
+
+            protected Row(string label) => Label = label;
+
+            protected void SetCaption(Text text)
+            {
+                Title = text;
+                // Both ER2 captions start at 7 with best-fit up to 19.
+                // Capture that ceiling before switching to single-line fit.
+                NativeSize = text.resizeTextForBestFit && text.resizeTextMaxSize > 0
+                    ? text.resizeTextMaxSize : text.fontSize;
+                fittedWidth = 0;
+                text.resizeTextForBestFit = false;
+                text.fontSize = NativeSize;
+                text.horizontalOverflow = HorizontalWrapMode.Overflow;
+                text.text = Label;
+            }
+
+            internal void FitCaption()
+            {
+                if (!Title) return;
+                float width = Title.rectTransform.rect.width;
+                if (width <= 0 || Mathf.Approximately(width, fittedWidth)) return;
+                fittedWidth = width;
+                Title.fontSize = NativeSize;
+                // Unity's best-fit can choose two smaller lines. Measure an
+                // unwrapped line in the game's font after layout instead.
+                int min = Math.Min(10, NativeSize);
+                while (Title.fontSize > min && Title.preferredWidth > width)
+                    Title.fontSize--;
+            }
+        }
+
+        private sealed class Option : Row
+        {
             internal readonly Func<bool> Read;
             internal readonly Action<bool> Write;
             internal GameObject Root;
             internal Toggle Control;
             internal UnityAction<bool> Changed;
 
-            internal Option(string label, Func<bool> read, Action<bool> write)
-            { Label = label; Read = read; Write = write; }
+            internal Option(string label, Func<bool> read, Action<bool> write) : base(label)
+            { Read = read; Write = write; }
 
             internal float Create(float y)
             {
                 int token = generation;
-                Il2CppSystem.Action<Text> caption = (Action<Text>)(text =>
-                {
-                    text.text = Label;
-                    // Keep the native text size unless a narrow page needs a smaller caption.
-                    if (!text.resizeTextForBestFit && text.fontSize > 10)
-                    {
-                        text.resizeTextMaxSize = text.fontSize;
-                        text.resizeTextMinSize = 10;
-                        text.resizeTextForBestFit = true;
-                    }
-                });
+                Il2CppSystem.Action<Text> caption = (Action<Text>)SetCaption;
                 Changed = (Action<bool>)(_ =>
                 {
                     try
@@ -64,7 +96,7 @@ namespace ER2Artillery
                 if (!Root || !float.IsFinite(next) || next >= y)
                     throw new InvalidOperationException("Unexpected Gameplay toggle layout.");
                 Control = Root.GetComponentInChildren<Toggle>(true);
-                if (!Control) throw new InvalidOperationException("Gameplay toggle is missing.");
+                if (!Control || !Title) throw new InvalidOperationException("Gameplay toggle or caption is missing.");
                 // Keep ER2's graphics and navigation, but route changes solely
                 // to our config, without invoking its save or refresh actions.
                 Control.onValueChanged = new Toggle.ToggleEvent();
@@ -78,14 +110,14 @@ namespace ER2Artillery
                 if (Control && Changed != null) Control.onValueChanged.RemoveListener(Changed);
                 RemoveRow(Root);
                 Root = null;
+                Title = null;
                 Control = null;
                 Changed = null;
             }
         }
 
-        private sealed class DispersionSlider
+        private sealed class DispersionSlider : Row
         {
-            internal readonly string Label;
             private readonly Func<int> read;
             private readonly Action<int> write;
             private GameObject root;
@@ -94,8 +126,8 @@ namespace ER2Artillery
             private UnityAction<float> changed;
             private int displayed = -1;
 
-            internal DispersionSlider(string label, Func<int> read, Action<int> write)
-            { Label = label; this.read = read; this.write = write; }
+            internal DispersionSlider(string label, Func<int> read, Action<int> write) : base(label)
+            { this.read = read; this.write = write; }
 
             internal bool Created => root is not null;
             internal bool Attached => root && root.transform.parent == content && control && valueText;
@@ -103,12 +135,7 @@ namespace ER2Artillery
             internal float Create(float y)
             {
                 int token = generation;
-                Text title = null;
-                Il2CppSystem.Action<Text> caption = (Action<Text>)(text =>
-                {
-                    title = text;
-                    text.text = Label;
-                });
+                Il2CppSystem.Action<Text> caption = (Action<Text>)SetCaption;
                 changed = (Action<float>)(_ =>
                 {
                     try
@@ -135,8 +162,8 @@ namespace ER2Artillery
                 if (!root || !float.IsFinite(next) || next >= y)
                     throw new InvalidOperationException("Unexpected Gameplay slider layout.");
                 control = root.GetComponentInChildren<Slider>(true);
-                valueText = row.label && row.label != title ? row.label : row.text;
-                if (!control || !title || !valueText || valueText == title)
+                valueText = row.label && row.label != Title ? row.label : row.text;
+                if (!control || !Title || !valueText || valueText == Title)
                     throw new InvalidOperationException("Gameplay slider or value text is missing.");
 
                 // Keep ER2's own slider, number entry and navigation. Route edits
@@ -148,7 +175,7 @@ namespace ER2Artillery
                 Refresh();
                 control.onValueChanged.AddListener(changed);
                 float stride = y - next;
-                AddReferenceMark(title, stride);
+                AddReferenceMark(Title, stride);
                 return next - stride;
             }
 
@@ -179,13 +206,13 @@ namespace ER2Artillery
                 label.sizeDelta = new Vector2(0f, stride * .78f);
                 var note = label.gameObject.AddComponent<Text>();
                 note.font = title.font;
-                note.fontSize = note.resizeTextMaxSize = Math.Max(10, Math.Min(title.fontSize, (int)(stride * .65f)));
+                note.fontSize = note.resizeTextMaxSize = Math.Max(10, Math.Min(NativeSize, (int)(stride * .5f)));
                 note.resizeTextMinSize = 8;
                 note.resizeTextForBestFit = true;
                 note.color = Color.white;
                 note.raycastTarget = false;
                 note.alignment = TextAnchor.UpperCenter;
-                note.text = "100% game default";
+                note.text = "100% base game";
             }
 
             internal void Refresh()
@@ -203,6 +230,7 @@ namespace ER2Artillery
                 if (control && changed != null) control.onValueChanged.RemoveListener(changed);
                 RemoveRow(root);
                 root = null;
+                Title = null;
                 control = null;
                 changed = null;
                 valueText = null;
@@ -212,26 +240,45 @@ namespace ER2Artillery
 
         private static readonly Option[] options =
         {
-            new("Artillery   Shell camera", () => Plugin.FollowEnabled, v => Plugin.FollowEnabled = v),
-            new("Artillery   Crew deployment", () => Plugin.CrewEnabled, v => Plugin.CrewEnabled = v),
-            new("Artillery   Keyboard aim", () => Plugin.KeyboardAim, v => Plugin.KeyboardAim = v),
-            new("Artillery   Recoil affects aim", () => Plugin.RecoilAffectsAim, v => Plugin.RecoilAffectsAim = v),
-            new("Artillery   Map marker and controls", () => Plugin.MapMarkerEnabled, v => Plugin.MapMarkerEnabled = v),
-            new("Artillery   Terrain-adjusted range", () => Plugin.TerrainRange, v => Plugin.TerrainRange = v),
-            new("Artillery   Last impact markers", () => Plugin.ImpactMarkers, v => Plugin.ImpactMarkers = v),
-            new("Artillery   Cursor correction (m)", () => Plugin.CursorCorrection, v => Plugin.CursorCorrection = v),
-            new("Artillery   Directional correction", () => Plugin.DirectionalCorrection, v => Plugin.DirectionalCorrection = v),
-            new("Artillery   Post-impact camera zoom", () => Plugin.PostImpactZoom, v => Plugin.PostImpactZoom = v)
+            new("Shell camera", () => Plugin.FollowEnabled, v => Plugin.FollowEnabled = v),
+            new("Shell camera audio", () => Plugin.SpatialAudio, v => Plugin.SpatialAudio = v),
+            new("Zoom out on impact", () => Plugin.PostImpactZoom, v => Plugin.PostImpactZoom = v),
+            new("Crew deployment", () => Plugin.CrewEnabled, v => Plugin.CrewEnabled = v),
+            new("Keyboard aim", () => Plugin.KeyboardAim, v => Plugin.KeyboardAim = v),
+            new("Recoil affects aim", () => Plugin.RecoilAffectsAim, v => Plugin.RecoilAffectsAim = v),
+            new("Map marker & tools", () => Plugin.MapMarkerEnabled, v => Plugin.MapMarkerEnabled = v),
+            new("Terrain-aware range", () => Plugin.TerrainRange, v => Plugin.TerrainRange = v),
+            new("Impact markers", () => Plugin.ImpactMarkers, v => Plugin.ImpactMarkers = v),
+            new("Cursor offset (m)", () => Plugin.CursorCorrection, v => Plugin.CursorCorrection = v),
+            new("Directional hints", () => Plugin.DirectionalCorrection, v => Plugin.DirectionalCorrection = v)
         };
         private static readonly DispersionSlider[] sliders =
         {
-            new("Artillery   Single-shot dispersion (%)", () => Plugin.DispersionPercent, v => Plugin.DispersionPercent = v),
-            new("Artillery   Salvo dispersion (%)", () => Plugin.SalvoDispersionPercent, v => Plugin.SalvoDispersionPercent = v)
+            new("Shot spread (%)", () => Plugin.DispersionPercent, v => Plugin.DispersionPercent = v),
+            new("Salvo spread (%)", () => Plugin.SalvoDispersionPercent, v => Plugin.SalvoDispersionPercent = v)
         };
         private static RectTransform content;
         private static int nativeCount, sliderCount, settleUntil, generation, retryAt;
         private static float originalHeight, expandedHeight;
         private static bool ready;
+
+        private static Text CreateHeading()
+        {
+            heading = new GameObject("Artillery Crew");
+            var rect = heading.AddComponent<RectTransform>();
+            heading.layer = content.gameObject.layer;
+            rect.SetParent(content, false);
+            rect.anchorMin = new Vector2(0, 1);
+            rect.anchorMax = Vector2.one;
+            rect.pivot = new Vector2(.5f, 1);
+            rect.anchoredPosition = new Vector2(0, -originalHeight);
+            rect.sizeDelta = new Vector2(0, HeadingHeight);
+            var label = heading.AddComponent<Text>();
+            label.raycastTarget = false;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.color = Color.white;
+            return label;
+        }
 
         private static bool PageOpen(SettingsGUI_V2 gui) =>
             gui && gui.isActiveAndEnabled && SettingsGUI_V2.currentOpenedMenu == (int)SettingsPage.gameplay &&
@@ -265,21 +312,24 @@ namespace ER2Artillery
             }
             if (ready)
             {
-                if (content.childCount != nativeCount + options.Length + sliderCount ||
+                if (!heading || heading.transform.parent != content ||
+                    content.childCount != nativeCount + 1 + options.Length + sliderCount ||
                     (sliderCount != 0 && !Plugin.DispersionAvailable) ||
                     !Mathf.Approximately(content.sizeDelta.y, expandedHeight))
                 { Reset(); return; }
                 foreach (var option in options)
                 {
-                    if (!option.Control || !option.Root || option.Root.transform.parent != content)
+                    if (!option.Control || !option.Root || !option.Title || option.Root.transform.parent != content)
                     { Reset(); return; }
+                    option.FitCaption();
                     bool enabled = option.Read();
                     if (option.Control.isOn != enabled) option.Control.SetIsOnWithoutNotify(enabled);
                 }
                 foreach (var slider in sliders)
                 {
                     if (!slider.Created) continue;
-                    if (!slider.Attached) { Reset(); return; }
+                    if (!slider.Attached || !slider.Title) { Reset(); return; }
+                    slider.FitCaption();
                     slider.Refresh();
                 }
                 return;
@@ -294,15 +344,29 @@ namespace ER2Artillery
             if (nativeCount == 0 || originalHeight <= 0 || Time.frameCount < settleUntil) return;
             try
             {
-                float y = -originalHeight;
-                foreach (var option in options) y = option.Create(y);
+                var section = CreateHeading();
+                float y = -originalHeight - HeadingHeight;
+                foreach (var option in options)
+                {
+                    y = option.Create(y);
+                    option.FitCaption();
+                }
+                section.font = options[0].Title.font;
+                section.fontSize = Math.Min(24, options[0].NativeSize + 2);
+                section.text = "Artillery Crew";
                 if (Plugin.DispersionAvailable)
                 {
                     // Keep the switches and the other slider usable if one
                     // native row cannot be constructed on the current page.
                     foreach (var slider in sliders)
                     {
-                        try { y = slider.Create(y); ++sliderCount; }
+                        try
+                        {
+                            float next = slider.Create(y);
+                            slider.FitCaption();
+                            y = next;
+                            ++sliderCount;
+                        }
                         catch (Exception e)
                         {
                             slider.Remove();
@@ -329,6 +393,8 @@ namespace ER2Artillery
             generation++;
             bool restore = ready && content && Mathf.Approximately(content.sizeDelta.y, expandedHeight);
             ready = false;
+            RemoveRow(heading);
+            heading = null;
             foreach (var option in options) option.Remove();
             foreach (var slider in sliders) slider.Remove();
             if (restore) content.sizeDelta = new Vector2(content.sizeDelta.x, originalHeight);

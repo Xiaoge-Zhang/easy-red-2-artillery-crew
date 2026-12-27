@@ -41,7 +41,7 @@ $references = [ordered]@{
         'UnityEngine.InputLegacyModule', 'UnityEngine.PhysicsModule', 'UnityEngine.UIModule',
         'UnityEngine.UI', 'UnityEngine.IMGUIModule', 'UnityEngine.TextRenderingModule',
         'Unity.InputSystem', 'PhotonUnityNetworking', 'PhotonRealtime',
-        'Unity.RenderPipelines.Core.Runtime', 'Unity.RenderPipelines.Universal.Runtime'
+        'Unity.RenderPipelines.Core.Runtime', 'Unity.RenderPipelines.Universal.Runtime', 'UnityEngine.AudioModule'
     )
 }
 $build = Join-Path $PSScriptRoot 'bin'
@@ -60,12 +60,17 @@ foreach ($folder in $references.Keys) {
     }
 }
 
+foreach ($clip in 'NavalLaunch','NavalFlight') {
+    $asset = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "Audio\$clip.pcm")).ProviderPath
+    $options += "/resource:$asset,ER2Artillery.$clip.pcm"
+}
 $files = @(
     'AimControls.cs', 'ArtillerySettings.cs', 'Bindings.cs', 'Deployment.cs',
-    'DeploymentList.cs', 'Dispersion.cs', 'FireGuard.cs', 'FlightView.cs',
-    'GameplayOptions.cs', 'GunnerHints.cs', 'MapControls.cs', 'MapNavigation.cs',
-    'NativeHints.cs', 'Plugin.cs', 'RoundCamera.cs', 'TargetMarker.cs',
-    'TerrainPrediction.cs', 'WeaponSupport.cs'
+    'DeploymentList.cs', 'Dispersion.cs', 'FireGuard.cs', 'FlightAudio.cs',
+    'FlightClips.cs', 'FlightSounds.cs', 'FlightView.cs', 'GameplayOptions.cs',
+    'GunnerHints.cs', 'ImpactAudio.cs', 'MapControls.cs', 'MapNavigation.cs',
+    'NativeHints.cs', 'NavalAudio.cs', 'Plugin.cs', 'RoundCamera.cs',
+    'TargetMarker.cs', 'TerrainPrediction.cs', 'WeaponSupport.cs'
 )
 $sources = foreach ($name in $files) {
     (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "src\$name")).ProviderPath

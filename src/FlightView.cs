@@ -10,6 +10,8 @@ namespace ER2Artillery
     // under ER2 control, including when the scope has its own render target.
     internal sealed class FlightView
     {
+        private readonly FlightAudio audio = new();
+        private readonly FlightSounds sounds = new();
         private GameObject root;
         private Camera follow;
         private RenderTexture surface;
@@ -22,6 +24,15 @@ namespace ER2Artillery
         private Texture2D shellImage;
         private float shownCaliber;
         internal Camera RenderLens => follow;
+        internal Camera ListeningLens => audio.Active ? follow : null;
+        internal void PlayFlight(Vector3 velocity, float dt, bool launch, bool navalSalvo)
+        {
+            // A disabled or unavailable camera listener leaves the whole
+            // soundscape at the gun, including normal explosion timing.
+            if (!audio.Active) { StopFlight(); return; }
+            sounds.Tick(root, MathF.Sqrt(velocity.sqrMagnitude), velocity.y, dt, launch, navalSalvo);
+        }
+        internal void StopFlight() => sounds.Reset();
         internal Canvas Overlay => (!needsHost || (hudHost && hudHost.isActiveAndEnabled)) &&
             overlay && overlay.isActiveAndEnabled && image && image.isActiveAndEnabled
             ? overlay : null;
@@ -64,6 +75,7 @@ namespace ER2Artillery
                 follow.nearClipPlane = .2f;
                 follow.farClipPlane = Math.Max(3000f, source.farClipPlane);
                 follow.fieldOfView = 62f;
+                audio.Prepare(root);
                 try { MatchSmoothing(source); }
                 catch (Exception e) { Plugin.Warn("Flight antialiasing unavailable: " + e.Message); }
                 if (opaque) TryOverlay();
@@ -76,6 +88,7 @@ namespace ER2Artillery
                 TryOverlay();
             follow.transform.SetPositionAndRotation(position, rotation);
             if (!root.activeSelf) root.SetActive(true);
+            audio.Tick();
             showingImpact = impacted;
         }
 
@@ -278,6 +291,8 @@ namespace ER2Artillery
 
         internal void Reset()
         {
+            StopFlight();
+            audio.Reset();
             ClearOverlay();
             var oldRoot = root;
             var oldSurface = surface;

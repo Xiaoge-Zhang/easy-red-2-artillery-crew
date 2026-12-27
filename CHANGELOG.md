@@ -1,5 +1,19 @@
 # Artillery Crew
 
+## Public Beta 4 · 0.9.6
+
+- **Listen from the shell camera.** Hear the battlefield along the flight path, a whistle on descent and the game's original explosions timed from the camera. Turn off **Shell camera audio** in Settings → Gameplay to keep listening from the gun.
+- **Hear naval salvos.** The lead shell gets dedicated launch and flight sounds. The two sounds are built into the DLL.
+- **Watch the hit.** The camera stays for three seconds after a single impact. With **Zoom out on impact** enabled, it pulls back and descends gently. Salvos keep the longer observation window. Press B to return early.
+- **Keep your aim when pausing.** Fixed an issue where pressing Esc with keyboard aim enabled could flatten the barrel or leave the turret turning. Shorter Gameplay labels make the options easier to read.
+
+## 公开测试版 4 · 0.9.6
+
+- **炮弹跟随音效。** 随镜头听见沿途战场声和炮弹下落时的呼啸声。原版爆炸声按镜头与落点的距离播放。在“设置 → 游戏设置”中关闭 **Shell camera audio** 即可保留炮位听感。
+- **舰炮齐射音效。** 跟随首发炮弹时可听到专属的发射声和飞行声，两种音效均内置于 DLL。
+- **观察落点。** 单发命中后镜头停留三秒。开启 **Zoom out on impact** 时，镜头会拉远并缓缓下降。齐射仍有更长的观察时间。按 B 可提前返回炮位。
+- **暂停时保持瞄准。** 修复了键盘瞄准时按 Esc 可能导致仰角归零或炮塔持续转动的问题。精简了游戏设置中的选项名称，方便阅读。
+
 ## Public Beta 3 · 0.9.0
 
 - Small translucent red dots mark your last confirmed hit or salvo on the map, even when the shell camera is off.

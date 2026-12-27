@@ -181,14 +181,15 @@ namespace ER2Artillery
         internal static bool IsArtilleryId(string id) => id != null && (Artillery.Contains(id.Trim()) || IsSpgId(id));
         internal static bool IsMortarId(string id) => id != null && Mortars.Contains(id.Trim());
 
-        private const float ObserveSeconds = 1.6f;
-        private const float BatteryObserveSeconds = 4f, MaxHoldSeconds = 30f;
+        private const float ObserveSeconds = SalvoObserveSeconds - 1f;
+        private const float SalvoObserveSeconds = 4f, MaxHoldSeconds = 30f;
         private static RoundCamera instance;
         internal static bool Active => instance?.tracking == true;
+        internal static Camera ListeningLens => Active ? instance.view.ListeningLens : null;
         internal static Canvas FlightCanvas => Active ? instance.view.Overlay : null;
         internal static bool Following(Soldier user, Seats seat) =>
             Active && user && instance.shooter == user && instance.firingSeat?.Pointer == seat?.Pointer;
-        private bool tracking, impacted, poseReady, reportedError;
+        private bool tracking, impacted, poseReady, reportedError, launchSound, navalSalvo;
         private Soldier shooter;
         private Seats firingSeat;
         private BulletInstance shell;
@@ -200,7 +201,8 @@ namespace ER2Artillery
         private float born, lastMove, returnAt, shotTime;
         private float observeFor, impactAt, firingSpan;
         private ImpactHistory.Group flightGroup;
-        private Vector3 point, viewPosition;
+        private Vector3 point, viewPosition, soundVelocity;
+        private float soundSampleTime;
         private FlightMotion motion;
         private Quaternion viewRotation;
         private Camera camera;
@@ -237,6 +239,7 @@ namespace ER2Artillery
             // This exclusive callback prevents ordinary hand grenades from qualifying.
             bool carried = Hook(typeof(KneeMortar), "NoseForward", nameof(MortarLaunched));
             bool collisions = Hook(typeof(ItemGrenade), "OnCollisionEnter", nameof(MortarCollision), true);
+            ImpactAudio.Install(harmony);
             Plugin.Info($"Round camera hooks: shells={shells}, hits={hits}, knee mortar={carried}, collisions={collisions}. Independent flight view.");
             return shells && hits && carried && collisions;
         }
@@ -311,6 +314,7 @@ namespace ER2Artillery
                 if (!Plugin.InBattle || __instance == null || !Finite(__3.point)) return;
                 var group = ImpactHistory.Hit(__instance, __3.point);
                 if (group == null || !Active || group != instance.flightGroup || instance.shell == null) return;
+                ImpactAudio.Confirm(__3.point);
                 if (!instance.impacted && instance.shell.Pointer == __instance.Pointer &&
                     instance.shotTime == __instance.shootTime)
                     instance.Impact(__3.point);
@@ -368,7 +372,10 @@ namespace ER2Artillery
                 var group = ImpactHistory.Collision(__instance);
                 if (group != null && Active && group == instance.flightGroup &&
                     !instance.impacted && instance.bomb && instance.bomb == __instance)
+                {
+                    ImpactAudio.Confirm(__instance.transform.position);
                     instance.Impact(__instance.transform.position);
+                }
             }
             catch (Exception e) { instance?.Fault(e); }
         }
@@ -381,14 +388,19 @@ namespace ER2Artillery
             // Replace the tracked projectile in place. The live camera and
             // texture remain on screen even during the old impact hold.
             bool switching = tracking;
+            ImpactAudio.Reset();
+            view.StopFlight();
+            launchSound = true;
+            // A single coastal cannon must not sound like a three-gun turret.
+            bool salvo = WeaponSupport.IsSalvo(source);
+            navalSalvo = salvo && WeaponSupport.IsNaval(source);
             RestoreTracer();
             shell = null;
             body = null;
             bomb = null;
             impacted = false;
             returnAt = 0f;
-            observeFor = WeaponSupport.IsRocket(source) || WeaponSupport.IsNaval(source)
-                ? BatteryObserveSeconds : ObserveSeconds;
+            observeFor = salvo ? SalvoObserveSeconds : ObserveSeconds;
             flightGroup = group;
             float observationDistance = !Plugin.PostImpactZoom ? 0f :
                 WeaponSupport.IsRocket(source) ? 22f : WeaponSupport.IsNaval(source) ? 20f :
@@ -398,10 +410,12 @@ namespace ER2Artillery
             firingSeat = seat;
             camera = sourceCamera;
             point = origin;
+            soundVelocity = velocity;
+            soundSampleTime = float.NaN;
             born = lastMove = Time.time;
             var direction = velocity.sqrMagnitude > .01f ? velocity.normalized : camera.transform.forward;
             motion = new FlightMotion(origin, direction, camera.transform.right, born,
-                observationDistance, observeFor);
+                observationDistance, salvo);
             tracking = true;
             Plugin.Info((switching ? "Switched to new local round: " : "Following local round: ") + source);
             return true;
@@ -425,6 +439,7 @@ namespace ER2Artillery
 
         private void Impact(Vector3 position)
         {
+            view.StopFlight();
             RestoreTracer();
             if (Finite(position)) point = position;
             impacted = true;
@@ -462,6 +477,12 @@ namespace ER2Artillery
             if (!Finite(position) || !Finite(velocity)) { Reset(); return; }
             if ((position - point).sqrMagnitude > .000001f)
             {
+                // ER2 normalizes curVelocity to the muzzle speed. Use the
+                // measured motion between distinct physics samples instead.
+                float dt = sampleTime - soundSampleTime;
+                soundVelocity = shell != null && dt > .0001f && dt < .5f
+                    ? (position - point) / dt : velocity;
+                soundSampleTime = sampleTime;
                 lastMove = Time.time;
                 point = position;
                 motion.Push(position, velocity, sampleTime, shell != null);
@@ -482,7 +503,8 @@ namespace ER2Artillery
         {
             private const float ChaseDistance = 5.6f, ImpactDistance = 10f;
             private const float MaxOverviewDistance = 38f, PullSpeed = 14f, PanSpeed = 7f;
-            private readonly float baseDistance, overviewDuration;
+            private readonly float baseDistance;
+            private readonly bool salvo;
             private readonly struct SamplePoint
             {
                 internal readonly Vector3 Position;
@@ -505,11 +527,11 @@ namespace ER2Artillery
                 Math.Clamp(MathF.Atan2(v.y, MathF.Sqrt(v.x * v.x + v.z * v.z)) - .16f, -1.48f, 1.4f);
 
             internal FlightMotion(Vector3 origin, Vector3 direction, Vector3 cameraRight, float time,
-                float observationDistance, float hold)
+                float observationDistance, bool salvo)
             {
                 this = default;
                 baseDistance = observationDistance;
-                overviewDuration = hold == BatteryObserveSeconds ? 3f : 1f;
+                this.salvo = salvo;
                 focus = origin;
                 lastFrame = time;
                 pitch = previousTilt = Tilt(direction);
@@ -556,13 +578,21 @@ namespace ER2Artillery
                     MathF.Sqrt((impact - focus).sqrMagnitude / travel), 0f, .085f) : 0f;
             }
 
+            private static float Ease(float fraction)
+            {
+                float t = Math.Clamp(fraction, 0f, 1f);
+                return t * t * (3f - 2f * t);
+            }
+
             // The lead blast gets a close-up. Later arrivals widen the same
             // move instead of snapping the camera from one rocket to another.
-            private void Overview(float elapsed, float dt, ImpactHistory.Group group, ref float distance)
+            private void Overview(float age, float closeUp, float dt, ImpactHistory.Group group, ref float distance)
             {
-                if (baseDistance <= 0 || elapsed <= 0f) return;
-                float t = Math.Clamp(elapsed / overviewDuration, 0f, 1f);
-                float ease = t * t * (3f - 2f * t);
+                if (baseDistance <= 0 || age <= closeUp) return;
+                const float descentDuration = 1f;
+                const float descentStart = ObserveSeconds - descentDuration - .1f;
+                float pullDuration = salvo ? 3f : descentStart - closeUp;
+                float ease = Ease((age - closeUp) / pullDuration);
                 float goal = baseDistance;
                 if (group != null && group.Hits.Count > 1)
                 {
@@ -580,6 +610,9 @@ namespace ER2Artillery
                 // and avoid zooming in and out as the salvo centre changes.
                 focus = overviewCenter + Vector3.up * (.55f + .55f * ease);
                 pitch += (Math.Clamp(pitch, -1f, -.82f) - pitch) * ease;
+                // Lower the eye on an arc about the hit, keeping the blast
+                // in frame. Leave the wider salvo view free to follow new hits.
+                if (!salvo) pitch += .18f * Ease((age - descentStart) / descentDuration);
                 float requested = ImpactDistance + (goal - ImpactDistance) * ease;
                 if (requested > framingDistance)
                     framingDistance += Math.Min(PullSpeed * dt,
@@ -611,12 +644,11 @@ namespace ER2Artillery
                     // Allow extra time for an ascending shot that hits overhead.
                     float turn = Math.Clamp(arrivalPitch - .18f, -1.48f, -.42f) - arrivalPitch;
                     float duration = Math.Max(.32f, .5f * Math.Abs(turn));
-                    float pull = Math.Clamp((now - hitTime) / duration, 0f, 1f);
-                    pull *= pull * (3f - 2f * pull);
+                    float pull = Ease((now - hitTime) / duration);
                     focus = approachFrom + (impact - approachFrom) * u + Vector3.up * (.55f * pull);
                     pitch = arrivalPitch + turn * pull;
                     distance += (ImpactDistance - ChaseDistance) * pull;
-                    Overview(now - hitTime - Math.Max(.5f, duration), dt, group, ref distance);
+                    Overview(now - hitTime, Math.Max(.5f, duration), dt, group, ref distance);
                 }
                 direction = Vector3.Cross(right, Vector3.up) * MathF.Cos(pitch) + Vector3.up * MathF.Sin(pitch);
                 if (now >= extendAfter) Clearance += (distance - Clearance) * (1f - MathF.Exp(-18f * dt));
@@ -743,6 +775,8 @@ namespace ER2Artillery
 
         internal void Tick()
         {
+            if (Plugin.InBattle && !Plugin.Paused && Plugin.FollowEnabled && Plugin.SpatialAudio)
+                FlightClips.Prepare();
             ImpactHistory.Tick();
             RestoreTracer();
             poseReady = false;
@@ -773,6 +807,10 @@ namespace ER2Artillery
                 if (poseReady)
                 {
                     view.Present(camera, viewPosition, viewRotation, impacted);
+                if (!impacted) view.PlayFlight(soundVelocity, Time.deltaTime, launchSound, navalSalvo);
+                    // A display resize can recreate the camera during this
+                    // round. Only a new tracked launch gets another pass.
+                    launchSound = false;
                     try { PrepareTracer(); }
                     catch (Exception e) { Plugin.Report("Flight tracer preparation", e); }
                 }
@@ -798,6 +836,7 @@ namespace ER2Artillery
 
         internal void Reset()
         {
+            ImpactAudio.Reset();
             tracking = impacted = poseReady = false;
             RestoreTracer();
             expectedTracer = null;
@@ -817,6 +856,8 @@ namespace ER2Artillery
             {
                 pendingMortars.Clear();
                 ImpactHistory.Reset();
+                FlightClips.Reset();
+                NavalAudio.Reset();
             }
             else
             {
