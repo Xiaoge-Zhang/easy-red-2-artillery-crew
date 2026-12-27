@@ -9,11 +9,11 @@ using Photon.Pun;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: AssemblyVersion("0.8.4.0")]
-[assembly: AssemblyInformationalVersion("0.8.4-beta.2")]
+[assembly: AssemblyVersion("0.9.0.0")]
+[assembly: AssemblyInformationalVersion("0.9.0-beta.3")]
 namespace ER2Artillery
 {
-    [BepInPlugin(Id, "Artillery Crew", "0.8.4")]
+    [BepInPlugin(Id, "Artillery Crew", "0.9.0")]
     [BepInProcess("Easy Red 2.exe")]
     public sealed class Plugin : BasePlugin
     {
@@ -29,6 +29,7 @@ namespace ER2Artillery
         internal static readonly Deployment Deployment = new();
         private static ManualLogSource logger;
         private static ConfigEntry<bool> follow, keyboardAim, crew, recoil, mapMarker, terrainRange;
+        private static ConfigEntry<bool> impactMarkers, cursorCorrection, directionalCorrection, postImpactZoom;
         // Give each slider its own pending value. Dragging one must not
         // postpone or overwrite a pending change to the other one.
         private sealed class DispersionSetting
@@ -101,6 +102,27 @@ namespace ER2Artillery
             get => terrainRange?.Value == true;
             set => terrainRange.Value = value;
         }
+        // Keep these preferences independent when the map or shell camera is off.
+        internal static bool ImpactMarkers
+        {
+            get => impactMarkers?.Value ?? true;
+            set => impactMarkers.Value = value;
+        }
+        internal static bool CursorCorrection
+        {
+            get => cursorCorrection?.Value ?? true;
+            set => cursorCorrection.Value = value;
+        }
+        internal static bool DirectionalCorrection
+        {
+            get => directionalCorrection?.Value ?? false;
+            set => directionalCorrection.Value = value;
+        }
+        internal static bool PostImpactZoom
+        {
+            get => postImpactZoom?.Value ?? true;
+            set => postImpactZoom.Value = value;
+        }
         internal static bool MapMarkerEnabled
         {
             get => mapMarker.Value;
@@ -142,6 +164,8 @@ namespace ER2Artillery
             logger = Log;
             follow = Config.Bind("Camera", "FollowRounds", false,
                 "Follow your own artillery and mortar rounds, including the lead projectile of a rocket or naval salvo. Toggle with the Shell camera binding in solo battles.");
+            postImpactZoom = Config.Bind("Camera", "PostImpactZoom", true,
+                "Pull the shell camera back after impact to show the spread of a salvo. Turn off to keep the original close view.");
             int request = Config.Bind("Camera", "RenderLimit", 0,
                 "Maximum flight view pixel count in 16:9 equivalents. 0 = automatic, 720, 1080 or 1440. Restart after editing. The main view is unchanged.").Value;
             int memory = 0;
@@ -160,6 +184,12 @@ namespace ER2Artillery
                 "Enable the private target, map zoom and drag, gun input lock and aim-on-map controls.");
             terrainRange = Config.Bind("Gameplay", "TerrainAdjustedRange", false,
                 "Estimate the shell's first terrain contact. Gun and target distances use horizontal metres from the muzzle. Off keeps the game's range estimate and the original marker distance.");
+            impactMarkers = Config.Bind("Gameplay", "ImpactMarkers", true,
+                "Show small translucent red dots on the artillery map for your last round or salvo.");
+            cursorCorrection = Config.Bind("Gameplay", "CursorCorrection", true,
+                "Show the horizontal distance in metres from your last hit or salvo centre to the map cursor.");
+            directionalCorrection = Config.Bind("Gameplay", "DirectionalCorrection", false,
+                "Show the map cursor's range and sideways offsets relative to the firing direction.");
             // Keep the original key for existing users, including a saved 0%.
             single = new DispersionSetting(Config.Bind("Gameplay", "DispersionPercent", 10,
                 "Single-barrel artillery and mounted mortars. 0 = no random spread, 100 = game default, 200 = double."), "Single-shot");
@@ -188,7 +218,7 @@ namespace ER2Artillery
                 DispersionAvailable = true;
             }
             catch (Exception e) { Report("Artillery dispersion", e); }
-            Info("Artillery Crew 0.8.4 Public Beta 2 ready. Naval keyboard handoff correction. Single player only. Bindings in Settings > Controls.");
+            Info("Artillery Crew 0.9.0 Public Beta 3 ready. Impact markers, cursor correction and adaptive camera zoom. Single player only. Bindings in Settings > Controls.");
         }
         internal static void Leave(bool sameBattle = false)
         {

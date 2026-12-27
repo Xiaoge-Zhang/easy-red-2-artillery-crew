@@ -1,5 +1,17 @@
 # Artillery Crew
 
+## Public Beta 3 · 0.9.0
+
+- Small translucent red dots mark your last confirmed hit or salvo on the map, even when the shell camera is off.
+- Hover over a target to measure the distance from the last hit or salvo center. Optional directional readouts show how far to shift along and across the line of fire.
+- The map remembers your zoom, pan and cursor even after respawning. Key reminders stay at the bottom when the map rotates.
+- The shell camera pulls back gently after impact, widening the view for spread-out salvos while keeping explosions close enough to see.
+
+- 地图用半透明红点标出上一发或上一轮齐射的实际落点，关闭炮弹跟随视角后依然可用。
+- 将光标移到目标上，即可看到目标与上一发落点或齐射中心的距离。还可开启方向修正，查看沿射击方向及左右两侧的偏差。
+- 地图会保留缩放比例、地图位置和光标位置，重生后也能恢复。修复了地图旋转时按键提示遮挡地图中央的问题。
+- 镜头在命中后缓缓拉远，根据齐射散布调整视野，方便近距离观察后续爆炸。
+
 ## Public Beta 2 · 0.8.4
 
 - **Naval gun fix** — When keyboard aim was already on, a naval turret could keep turning right as you opened the sight for the first time. The turret now holds its position when you take over. You can aim immediately without toggling F7 off and on.

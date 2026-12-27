@@ -26,7 +26,17 @@ namespace ER2Artillery
             internal float Create(float y)
             {
                 int token = generation;
-                Il2CppSystem.Action<Text> caption = (Action<Text>)(text => text.text = Label);
+                Il2CppSystem.Action<Text> caption = (Action<Text>)(text =>
+                {
+                    text.text = Label;
+                    // Keep the native text size unless a narrow page needs a smaller caption.
+                    if (!text.resizeTextForBestFit && text.fontSize > 10)
+                    {
+                        text.resizeTextMaxSize = text.fontSize;
+                        text.resizeTextMinSize = 10;
+                        text.resizeTextForBestFit = true;
+                    }
+                });
                 Changed = (Action<bool>)(_ =>
                 {
                     try
@@ -207,7 +217,11 @@ namespace ER2Artillery
             new("Artillery   Keyboard aim", () => Plugin.KeyboardAim, v => Plugin.KeyboardAim = v),
             new("Artillery   Recoil affects aim", () => Plugin.RecoilAffectsAim, v => Plugin.RecoilAffectsAim = v),
             new("Artillery   Map marker and controls", () => Plugin.MapMarkerEnabled, v => Plugin.MapMarkerEnabled = v),
-            new("Artillery   Terrain-adjusted range", () => Plugin.TerrainRange, v => Plugin.TerrainRange = v)
+            new("Artillery   Terrain-adjusted range", () => Plugin.TerrainRange, v => Plugin.TerrainRange = v),
+            new("Artillery   Last impact markers", () => Plugin.ImpactMarkers, v => Plugin.ImpactMarkers = v),
+            new("Artillery   Cursor correction (m)", () => Plugin.CursorCorrection, v => Plugin.CursorCorrection = v),
+            new("Artillery   Directional correction", () => Plugin.DirectionalCorrection, v => Plugin.DirectionalCorrection = v),
+            new("Artillery   Post-impact camera zoom", () => Plugin.PostImpactZoom, v => Plugin.PostImpactZoom = v)
         };
         private static readonly DispersionSlider[] sliders =
         {

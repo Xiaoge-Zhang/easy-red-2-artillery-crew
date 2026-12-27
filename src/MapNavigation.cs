@@ -17,10 +17,56 @@ namespace ER2Artillery
         private Vector2 lastScreenPoint;
         private bool reportedDrag, reportedKeyPan;
         private int loggedEdges;
+        // Keep only numbers between openings. Respawning can destroy the entire
+        // canvas, and the small HUD map must never inherit our pinned position.
+        private bool remembered, haveCursor, open;
+        private Vector2 savedPan, savedCursor;
+        private float savedZoom, savedScale, nativeZoom;
+        private int restoring;
+
+        internal void Begin()
+        {
+            nativeZoom = MiniMapGUI.zoomValue;
+            open = true;
+            if (!remembered) return;
+            // ER2 derives the scale, icon sizes and aim circle from this value.
+            // Restore it before its layout pass instead of scaling the UI by hand.
+            MiniMapGUI.zoomValue = savedZoom;
+            restoring = 3;
+        }
+
+        internal bool TryRestoreCursor(RectTransform panel, out Vector2 pointer)
+        {
+            pointer = default;
+            if (!remembered || !haveCursor) return false;
+            var viewport = panel.parent?.TryCast<RectTransform>();
+            if (!viewport) return false;
+            var area = viewport.rect;
+            if (area.width <= 0 || area.height <= 0) return false;
+            pointer = RectTransformUtility.WorldToScreenPoint(CanvasCamera(panel),
+                viewport.TransformPoint(new Vector3(area.xMin + area.width * savedCursor.x,
+                    area.yMin + area.height * savedCursor.y, 0)));
+            return pointer.x >= 0 && pointer.y >= 0 && pointer.x < Screen.width && pointer.y < Screen.height;
+        }
 
         internal void Reset()
         {
-            if (rect && pinned && rect.anchoredPosition.x == position.x && rect.anchoredPosition.y == position.y)
+            Suspend();
+            remembered = haveCursor = false;
+        }
+
+        internal void Suspend()
+        {
+            if (open && remembered && MiniMapGUI.zoomValue == savedZoom)
+                MiniMapGUI.zoomValue = nativeZoom;
+            open = false;
+            restoring = 0;
+            ReleasePanel();
+        }
+
+        private void ReleasePanel()
+        {
+            if (pinned && TargetMarker.Live(rect) && rect.anchoredPosition.x == position.x && rect.anchoredPosition.y == position.y)
                 rect.anchoredPosition = nativePosition;
             rect = null;
             pinned = dragging = pendingZoom = previousInside = false;
@@ -63,18 +109,19 @@ namespace ER2Artillery
             var size = panel.rect;
             if (size.width <= 0 || size.height <= 0 || !float.IsFinite(scale) || scale <= 0 ||
                 !Local(panel, pointer, camera, out var cursor))
-            { Reset(); return; }
+            { ReleasePanel(); return; }
 
             bool fresh = panel != rect || Screen.width != width || Screen.height != height || previousScale <= 0;
             if (fresh)
             {
-                Reset();
+                ReleasePanel();
                 rect = panel;
                 width = Screen.width;
                 height = Screen.height;
                 previousScale = scale;
                 position = rect.anchoredPosition;
                 previousZoom = MiniMapGUI.zoomValue;
+                if (remembered) restoring = 3;
             }
 
             // Keep the existing pan and zoom pinned while the mouse steers.
@@ -82,9 +129,10 @@ namespace ER2Artillery
             var mouse = aiming ? null : Mouse.current;
             var viewport = panel.parent.TryCast<RectTransform>();
             float viewWidth = viewport.rect.width, viewHeight = viewport.rect.height;
-            if (viewWidth <= 0 || viewHeight <= 0) { Reset(); return; }
+            if (viewWidth <= 0 || viewHeight <= 0) { ReleasePanel(); return; }
             bool inside = RectTransformUtility.RectangleContainsScreenPoint(viewport, pointer, camera);
-            nativePosition = panel.anchoredPosition;
+            var native = panel.anchoredPosition;
+            if (!pinned || (native - position).sqrMagnitude > .000001f) nativePosition = native;
             bool press = mouse != null && (mouse.leftButton.wasPressedThisFrame || mouse.middleButton.wasPressedThisFrame ||
                 Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(2));
             bool held = mouse != null && (mouse.leftButton.isPressed || mouse.middleButton.isPressed ||
@@ -118,6 +166,18 @@ namespace ER2Artillery
 
             float wheel = inside && mouse != null ? mouse.scroll.ReadValue().y : 0;
             bool scaled = Math.Abs(scale - previousScale) > .00001f;
+            // A rebuilt map can still be showing its default scale on the first
+            // frame. Avoid committing its smaller clamped pan as the saved view.
+            if (restoring > 0)
+            {
+                position = new Vector2(savedPan.x * size.width, savedPan.y * size.height);
+                pinned = true;
+                scaled = false;
+                --restoring;
+                if (wheel != 0 || dragging || keyPan.sqrMagnitude > 0) restoring = 0;
+                else if (MiniMapGUI.zoomValue != savedZoom) MiniMapGUI.zoomValue = savedZoom;
+                else if (Math.Abs(scale - savedScale) < .0001f) restoring = 0;
+            }
             if (scaled)
             {
                 // The point below the cursor at the old scale remains at the
@@ -171,6 +231,23 @@ namespace ER2Artillery
             else position = rect.anchoredPosition;
             previousScale = scale;
             previousZoom = MiniMapGUI.zoomValue;
+            if (restoring == 0 && float.IsFinite(previousZoom))
+            {
+                // A wheel notch can change zoomValue one frame before localScale.
+                // Keep the intended focus even if M is closed on that same frame.
+                savedScale = pendingZoom ? 1f + 30f * previousZoom * previousZoom : scale;
+                var pan = pendingZoom ? requestedFocus + (position - requestedFocus) * (savedScale / scale) : position;
+                savedPan = new Vector2(pan.x / size.width, pan.y / size.height);
+                savedZoom = previousZoom;
+                remembered = true;
+            }
+            if (!aiming && inside && RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                viewport, pointer, camera, out var local))
+            {
+                savedCursor = new Vector2((local.x - viewport.rect.xMin) / viewWidth,
+                    (local.y - viewport.rect.yMin) / viewHeight);
+                haveCursor = true;
+            }
         }
     }
 }

@@ -8,6 +8,153 @@ using CameraEvent = Il2CppSystem.Action<UnityEngine.Rendering.ScriptableRenderCo
 
 namespace ER2Artillery
 {
+    // A confirmed hit is useful even when the player never enters the flight
+    // view. Keep only launch identities and positions, never pooled bullets.
+    internal static class ImpactHistory
+    {
+        internal sealed class Group
+        {
+            internal readonly long Order;
+            internal readonly Vector3 Origin;
+            internal readonly int Salvo;
+            internal readonly List<Vector3> Hits;
+            internal Vector3 Center { get; private set; }
+            internal float Radius { get; private set; }
+
+            internal Group(long order, Vector3 origin, int salvo)
+            {
+                Order = order;
+                Origin = origin;
+                Salvo = salvo;
+                Hits = new List<Vector3>(salvo == 0 ? 1 : 16);
+            }
+
+            internal void Add(Vector3 p)
+            {
+                Hits.Add(p);
+                Center += (p - Center) / Hits.Count;
+                // Measure the footprint only on a hit, never in the render loop.
+                float r2 = 0;
+                for (int i = 0; i < Hits.Count; ++i)
+                    r2 = Math.Max(r2, (Hits[i] - Center).sqrMagnitude);
+                Radius = MathF.Sqrt(r2);
+            }
+        }
+
+        private static Group visible, latest;
+        private static long order;
+        private static Soldier member;
+        private static IntPtr seatId, gunId, slotId;
+        private static readonly Dictionary<IntPtr, (float time, Group group)> pending = new();
+        private static readonly Dictionary<IntPtr, Group> carried = new();
+
+        internal static int Count => visible?.Hits.Count ?? 0;
+        internal static Vector3 Point(int index) => visible.Hits[index];
+        internal static Vector3 Center => visible?.Center ?? default;
+        internal static Vector3 Origin => visible?.Origin ?? default;
+        internal static bool IsSalvo => visible != null && visible.Salvo != 0;
+
+        internal static void Reset()
+        {
+            member = null;
+            seatId = gunId = slotId = IntPtr.Zero;
+            latest = visible = null;
+            pending.Clear();
+            carried.Clear();
+        }
+
+        // Changes of player, gun or weapon must invalidate pending shots too.
+        // Temporary loss of loaded ammo during a reload is not a weapon change.
+        private static bool SameStation(Soldier user, Seats seat, TurretGun gun)
+        {
+            if (member != user || seatId != (seat?.Pointer ?? IntPtr.Zero)) return false;
+            if (seat == null) return user.GetHeldGun(0)?.TryCast<KneeMortar>()?.Pointer == gunId;
+            return seat.unitSet == user && gun && gun.Pointer == gunId &&
+                (gun.selectedWeapon == null || gun.selectedWeapon.Pointer == slotId);
+        }
+
+        internal static void Tick()
+        {
+            if (member is null) return;
+            if (!Plugin.InBattle || !RoundCamera.IsLocal(member)) { Reset(); return; }
+            var seat = member.GetCurrentVehicleSeat();
+            if (!SameStation(member, seat, seat?.connectedTurret?.TryCast<TurretGun>())) Reset();
+        }
+
+        private static Group Begin(Soldier user, Seats seat, TurretGun gun, Vector3 origin, int salvo)
+        {
+            if (!SameStation(user, seat, gun)) Reset();
+            member = user;
+            seatId = seat?.Pointer ?? IntPtr.Zero;
+            gunId = gun ? gun.Pointer : user.GetHeldGun(0)?.Pointer ?? IntPtr.Zero;
+            slotId = gun?.selectedWeapon?.Pointer ?? IntPtr.Zero;
+            latest = new Group(++order, origin, salvo);
+            return latest;
+        }
+
+        internal static Group Launch(BulletInstance bullet, Soldier user, Seats seat, TurretGun gun,
+            int salvo, bool lead)
+        {
+            if (pending.TryGetValue(bullet.Pointer, out var old) && old.time == bullet.shootTime) return null;
+            Group group;
+            if (lead) group = Begin(user, seat, gun, bullet.startPosition, salvo);
+            else
+            {
+                if (latest == null || salvo == 0 || latest.Salvo != salvo || !SameStation(user, seat, gun))
+                    return null;
+                group = latest;
+            }
+            // Missed engine callbacks (e.g. at sea) cannot grow the tables
+            // indefinitely. Evict the oldest launch, leaving live salvos intact.
+            if (pending.Count >= 128)
+            {
+                IntPtr key = IntPtr.Zero;
+                long first = long.MaxValue;
+                foreach (var item in pending)
+                    if (item.Value.group.Order < first) { first = item.Value.group.Order; key = item.Key; }
+                pending.Remove(key);
+            }
+            pending[bullet.Pointer] = (bullet.shootTime, group);
+            return group;
+        }
+
+        internal static Group LaunchMortar(ItemGrenade grenade, Soldier user, Vector3 origin)
+        {
+            if (carried.ContainsKey(grenade.Pointer)) return null;
+            if (carried.Count >= 16)
+            {
+                using var keys = carried.Keys.GetEnumerator();
+                if (keys.MoveNext()) carried.Remove(keys.Current);
+            }
+            return carried[grenade.Pointer] = Begin(user, null, null, origin, 0);
+        }
+
+        private static Group Confirm(Group group, Vector3 p)
+        {
+            Tick();
+            if (member is null || (visible != null && group.Order < visible.Order)) return null;
+            group.Add(p);
+            visible = group;
+            return group;
+        }
+
+        internal static Group Hit(BulletInstance shot, Vector3 p)
+        {
+            if (pending.Count == 0 || !pending.TryGetValue(shot.Pointer, out var tracked) ||
+                tracked.time != shot.shootTime || shot.shooter != member) return null;
+            pending.Remove(shot.Pointer);
+            return Confirm(tracked.group, p);
+        }
+
+        internal static Group Collision(ItemGrenade grenade)
+        {
+            if (carried.Count == 0 || grenade.activator != member ||
+                !carried.Remove(grenade.Pointer, out var group)) return null;
+            var position = grenade.transform.position;
+            return RoundCamera.Finite(position) ? Confirm(group, position) : null;
+        }
+    }
+
     // One local, presentation-only view. Never write to the projectile, shooter,
     // simulation clock, health, ammunition or the game's cinematic controller.
     internal sealed class RoundCamera
@@ -47,15 +194,12 @@ namespace ER2Artillery
         private BulletInstance shell;
         private ItemGrenade bomb;
         private Rigidbody body;
-        private readonly List<(Rigidbody body, int frame)> pendingMortars = new();
+        private readonly List<(Rigidbody body, int frame, Vector3 origin, bool follow)> pendingMortars = new();
         private const int OwnerWaitFrames = 2;
         private int expiredFrame;
         private float born, lastMove, returnAt, shotTime;
         private float observeFor, impactAt, firingSpan;
-        private int salvoSequence;
-        // Only keep identities, never pooled objects. The camera stays on
-        // the lead impact even when later rounds land somewhere else.
-        private readonly Dictionary<IntPtr, float> trailingRounds = new();
+        private ImpactHistory.Group flightGroup;
         private Vector3 point, viewPosition;
         private FlightMotion motion;
         private Quaternion viewRotation;
@@ -97,16 +241,17 @@ namespace ER2Artillery
             return shells && hits && carried && collisions;
         }
 
-        private static bool CanStart => instance != null && Plugin.FollowEnabled
-            && Plugin.InBattle && !Plugin.Paused;
-        private static bool IsLocal(Soldier unit) => unit && unit == Soldier.CurrentControlledSoldierOrNull()
+        private static bool CanObserve => instance != null && Plugin.InBattle && !Plugin.Paused &&
+            (Plugin.FollowEnabled || (Plugin.MapMarkerEnabled &&
+                (Plugin.ImpactMarkers || Plugin.CursorCorrection || Plugin.DirectionalCorrection)));
+        internal static bool IsLocal(Soldier unit) => unit && unit == Soldier.CurrentControlledSoldierOrNull()
             && unit.IsAlive && !unit.HasSurrended();
 
         private static void BulletCreated(BulletInstance __0)
         {
             try
             {
-                if (!CanStart || __0 == null || !__0.canDamage) return;
+                if (!CanObserve || __0 == null || !__0.canDamage) return;
                 var user = __0.shooter;
                 if (!IsLocal(user)) return;
                 var seat = user.GetCurrentVehicleSeat();
@@ -132,18 +277,26 @@ namespace ER2Artillery
                 // A reloaded gun can fire before the previous shell lands. Only
                 // a new launch can take over, never a repeated/older callback.
                 float time = __0.shootTime;
-                if (!float.IsFinite(time) || (instance.shell != null && time < instance.shotTime)) return;
-                if (station && WeaponSupport.IsSalvo(id) && !FireGuard.AllowFlight(station, user))
+                if (!float.IsFinite(time) || !Finite(__0.startPosition) ||
+                    (instance.shell != null && time < instance.shotTime)) return;
+                bool lead = true;
+                int salvo = 0;
+                if (station && WeaponSupport.IsSalvo(id))
                 {
-                    if (Following(user, seat) && instance.shell != null &&
-                        instance.salvoSequence == FireGuard.SalvoSequence &&
-                        FireGuard.ContinuationFrame == Time.frameCount &&
-                        (__0.Pointer != instance.shell.Pointer || time != instance.shotTime))
-                        instance.RegisterTrailingRound(__0.Pointer, time);
+                    if (!FireGuard.TakeTube(station, user, out lead)) return;
+                    salvo = FireGuard.SalvoSequence;
+                }
+                if (lead && instance.shell != null && time == instance.shotTime &&
+                    (salvo == 0 || __0.Pointer == instance.shell.Pointer)) return;
+                var group = ImpactHistory.Launch(__0, user, seat, station, salvo, lead);
+                if (group == null || !Plugin.FollowEnabled) return;
+                if (!lead)
+                {
+                    if (Following(user, seat) && instance.flightGroup == group)
+                        instance.RegisterTrailingRound(time);
                     return;
                 }
-                if (instance.shell != null && time == instance.shotTime) return;
-                if (!instance.Start(user, seat, __0.startPosition, __0.startVelocity, id)) return;
+                if (!instance.Start(user, seat, __0.startPosition, __0.startVelocity, id, group)) return;
                 instance.pendingMortars.Clear();
                 instance.shell = __0;
                 instance.shotTime = time;
@@ -155,16 +308,13 @@ namespace ER2Artillery
         {
             try
             {
-                if (!Active || instance.shell == null) return;
+                if (!Plugin.InBattle || __instance == null || !Finite(__3.point)) return;
+                var group = ImpactHistory.Hit(__instance, __3.point);
+                if (group == null || !Active || group != instance.flightGroup || instance.shell == null) return;
                 if (!instance.impacted && instance.shell.Pointer == __instance.Pointer &&
                     instance.shotTime == __instance.shootTime)
                     instance.Impact(__3.point);
-                else if (instance.trailingRounds.TryGetValue(__instance.Pointer, out float time) &&
-                    time == __instance.shootTime && __instance.shooter == instance.shooter)
-                {
-                    instance.trailingRounds.Remove(__instance.Pointer);
-                    if (instance.impacted) instance.ExtendHold(Time.time);
-                }
+                else if (instance.impacted) instance.ExtendHold(Time.time);
             }
             catch (Exception e) { instance?.Fault(e); }
         }
@@ -173,13 +323,13 @@ namespace ER2Artillery
         {
             try
             {
-                if (!CanStart || !__0 || __0 == instance.body) return;
+                if (!CanObserve || !__0 || __0 == instance.body) return;
                 // The launch coroutine may orient the round immediately before
                 // assigning its owner. An AI launch must not overwrite our retry.
                 var pending = instance.pendingMortars;
                 for (int i = 0; i < pending.Count; i++)
                     if (pending[i].body == __0) return;
-                pending.Add((__0, Time.frameCount));
+                pending.Add((__0, Time.frameCount, __0.position, Plugin.FollowEnabled));
                 instance.TryPendingMortar();
             }
             catch (Exception e) { instance?.Fault(e); }
@@ -187,18 +337,21 @@ namespace ER2Artillery
 
         private void TryPendingMortar()
         {
-            if (!CanStart) { pendingMortars.Clear(); return; }
+            if (!CanObserve) { pendingMortars.Clear(); return; }
             for (int i = pendingMortars.Count - 1; i >= 0; i--)
             {
-                var (rb, frame) = pendingMortars[i];
+                var (rb, frame, origin, follow) = pendingMortars[i];
                 if (!rb || Time.frameCount - frame > OwnerWaitFrames)
                 { pendingMortars.RemoveAt(i); continue; }
                 var grenade = rb.GetComponent<ItemGrenade>() ?? rb.GetComponentInParent<ItemGrenade>();
                 if (!grenade || !grenade.activator) continue;
                 pendingMortars.RemoveAt(i);
                 var user = grenade.activator;
-                if (grenade.exploded || !IsLocal(user)) continue;
-                if (!Start(user, user.GetCurrentVehicleSeat(), rb.position, rb.velocity, "Knee mortar")) continue;
+                if (grenade.exploded || !IsLocal(user) || user.GetCurrentVehicleSeat() != null ||
+                    !user.GetHeldGun(0)?.TryCast<KneeMortar>() || !Finite(origin)) continue;
+                var group = ImpactHistory.LaunchMortar(grenade, user, origin);
+                if (group == null || !follow || !Plugin.FollowEnabled ||
+                    !Start(user, null, rb.position, rb.velocity, "Knee mortar", group)) continue;
                 body = rb;
                 bomb = grenade;
                 // Discard only older launches. A newer one may still need its owner.
@@ -211,13 +364,17 @@ namespace ER2Artillery
         {
             try
             {
-                if (Active && !instance.impacted && instance.bomb && instance.bomb == __instance)
+                if (!Plugin.InBattle || !__instance) return;
+                var group = ImpactHistory.Collision(__instance);
+                if (group != null && Active && group == instance.flightGroup &&
+                    !instance.impacted && instance.bomb && instance.bomb == __instance)
                     instance.Impact(__instance.transform.position);
             }
             catch (Exception e) { instance?.Fault(e); }
         }
 
-        private bool Start(Soldier unit, Seats seat, Vector3 origin, Vector3 velocity, string source)
+        private bool Start(Soldier unit, Seats seat, Vector3 origin, Vector3 velocity, string source,
+            ImpactHistory.Group group)
         {
             var sourceCamera = ResourcesManager.mainCamera;
             if (!sourceCamera || !Finite(origin) || !Finite(velocity)) return false;
@@ -232,29 +389,31 @@ namespace ER2Artillery
             returnAt = 0f;
             observeFor = WeaponSupport.IsRocket(source) || WeaponSupport.IsNaval(source)
                 ? BatteryObserveSeconds : ObserveSeconds;
-            salvoSequence = WeaponSupport.IsSalvo(source) ? FireGuard.SalvoSequence : -1;
+            flightGroup = group;
+            float observationDistance = !Plugin.PostImpactZoom ? 0f :
+                WeaponSupport.IsRocket(source) ? 22f : WeaponSupport.IsNaval(source) ? 20f :
+                IsMortarId(source) || source == "Knee mortar" ? 13f : 16f;
             firingSpan = 0f;
-            trailingRounds.Clear();
             shooter = unit;
             firingSeat = seat;
             camera = sourceCamera;
             point = origin;
             born = lastMove = Time.time;
             var direction = velocity.sqrMagnitude > .01f ? velocity.normalized : camera.transform.forward;
-            motion = new FlightMotion(origin, direction, camera.transform.right, born);
+            motion = new FlightMotion(origin, direction, camera.transform.right, born,
+                observationDistance, observeFor);
             tracking = true;
             Plugin.Info((switching ? "Switched to new local round: " : "Following local round: ") + source);
             return true;
         }
 
-        private static bool Finite(Vector3 v) =>
+        internal static bool Finite(Vector3 v) =>
             float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
 
-        private void RegisterTrailingRound(IntPtr pointer, float launched)
+        private void RegisterTrailingRound(float launched)
         {
             // Estimate the final arrival from the measured launch spacing.
             // This also covers missed hit callbacks, including shots at sea.
-            trailingRounds[pointer] = launched;
             firingSpan = Math.Max(firingSpan, launched - shotTime);
             if (impacted) ExtendHold(impactAt + firingSpan);
         }
@@ -322,6 +481,8 @@ namespace ER2Artillery
         private struct FlightMotion
         {
             private const float ChaseDistance = 5.6f, ImpactDistance = 10f;
+            private const float MaxOverviewDistance = 38f, PullSpeed = 14f, PanSpeed = 7f;
+            private readonly float baseDistance, overviewDuration;
             private readonly struct SamplePoint
             {
                 internal readonly Vector3 Position;
@@ -332,6 +493,8 @@ namespace ER2Artillery
 
             private SamplePoint older, previous, current;
             private Vector3 right, targetRight, focus, approachFrom;
+            private Vector3 overviewCenter;
+            private float framingDistance;
             private float pitch, lastFrame, hitTime, approachTime, approachDuration, arrivalPitch;
             private float extendAfter, previousTilt;
             internal float Clearance { get; private set; }
@@ -341,9 +504,12 @@ namespace ER2Artillery
             private static float Tilt(Vector3 v) =>
                 Math.Clamp(MathF.Atan2(v.y, MathF.Sqrt(v.x * v.x + v.z * v.z)) - .16f, -1.48f, 1.4f);
 
-            internal FlightMotion(Vector3 origin, Vector3 direction, Vector3 cameraRight, float time)
+            internal FlightMotion(Vector3 origin, Vector3 direction, Vector3 cameraRight, float time,
+                float observationDistance, float hold)
             {
                 this = default;
+                baseDistance = observationDistance;
+                overviewDuration = hold == BatteryObserveSeconds ? 3f : 1f;
                 focus = origin;
                 lastFrame = time;
                 pitch = previousTilt = Tilt(direction);
@@ -378,6 +544,8 @@ namespace ER2Artillery
             internal void Hit(Vector3 impact, float now)
             {
                 hitTime = now;
+                overviewCenter = impact;
+                framingDistance = ImpactDistance;
                 arrivalPitch = pitch;
                 approachFrom = focus;
                 approachTime = lastFrame;
@@ -388,7 +556,39 @@ namespace ER2Artillery
                     MathF.Sqrt((impact - focus).sqrMagnitude / travel), 0f, .085f) : 0f;
             }
 
-            internal Vector3 Frame(float now, bool hit, Vector3 impact, out Vector3 direction, out float distance)
+            // The lead blast gets a close-up. Later arrivals widen the same
+            // move instead of snapping the camera from one rocket to another.
+            private void Overview(float elapsed, float dt, ImpactHistory.Group group, ref float distance)
+            {
+                if (baseDistance <= 0 || elapsed <= 0f) return;
+                float t = Math.Clamp(elapsed / overviewDuration, 0f, 1f);
+                float ease = t * t * (3f - 2f * t);
+                float goal = baseDistance;
+                if (group != null && group.Hits.Count > 1)
+                {
+                    var offset = group.Center - overviewCenter;
+                    float error = MathF.Sqrt(offset.sqrMagnitude);
+                    if (error > .001f)
+                        overviewCenter += offset * Math.Min(1f - MathF.Exp(-1.8f * dt), PanSpeed * dt * ease / error);
+                    // Compress wide spreads. The map records outliers even when
+                    // fitting them all in the lens would make the blasts tiny.
+                    float aspect = Math.Clamp((float)Screen.width / Math.Max(Screen.height, 1), .5f, 1f);
+                    float radius = group.Radius / aspect;
+                    goal += (MaxOverviewDistance - baseDistance) * (radius / (radius + 18f));
+                }
+                // Ease into an oblique view. Limit even a late, distant rocket
+                // and avoid zooming in and out as the salvo centre changes.
+                focus = overviewCenter + Vector3.up * (.55f + .55f * ease);
+                pitch += (Math.Clamp(pitch, -1f, -.82f) - pitch) * ease;
+                float requested = ImpactDistance + (goal - ImpactDistance) * ease;
+                if (requested > framingDistance)
+                    framingDistance += Math.Min(PullSpeed * dt,
+                        (requested - framingDistance) * (1f - MathF.Exp(-7f * dt)));
+                distance = framingDistance;
+            }
+
+            internal Vector3 Frame(float now, bool hit, Vector3 impact, ImpactHistory.Group group,
+                out Vector3 direction, out float distance)
             {
                 float dt = Math.Clamp(now - lastFrame, 0f, .1f);
                 lastFrame = now;
@@ -416,6 +616,7 @@ namespace ER2Artillery
                     focus = approachFrom + (impact - approachFrom) * u + Vector3.up * (.55f * pull);
                     pitch = arrivalPitch + turn * pull;
                     distance += (ImpactDistance - ChaseDistance) * pull;
+                    Overview(now - hitTime - Math.Max(.5f, duration), dt, group, ref distance);
                 }
                 direction = Vector3.Cross(right, Vector3.up) * MathF.Cos(pitch) + Vector3.up * MathF.Sin(pitch);
                 if (now >= extendAfter) Clearance += (distance - Clearance) * (1f - MathF.Exp(-18f * dt));
@@ -434,7 +635,8 @@ namespace ER2Artillery
         private void FrameShot()
         {
             float now = Time.time;
-            var focus = motion.Frame(now, impacted, point, out var direction, out float distance);
+            var focus = motion.Frame(now, impacted, point, flightGroup,
+                out var direction, out float distance);
             tracerFocus = focus;
             int mask = ResourcesManager.tpsCameraMask.value;
             if (Physics.Linecast(focus, focus - direction * distance, out RaycastHit obstruction, mask != 0 ? mask : -5,
@@ -541,6 +743,7 @@ namespace ER2Artillery
 
         internal void Tick()
         {
+            ImpactHistory.Tick();
             RestoreTracer();
             poseReady = false;
         }
@@ -609,8 +812,21 @@ namespace ER2Artillery
             try { view.Reset(); }
             catch (Exception e) { Plugin.Warn("Camera cleanup: " + e.Message); }
             shell = null;
-            trailingRounds.Clear();
-            pendingMortars.Clear();
+            flightGroup = null;
+            if (!Plugin.InBattle)
+            {
+                pendingMortars.Clear();
+                ImpactHistory.Reset();
+            }
+            else
+            {
+                // B or F8 can arrive between NoseForward and owner assignment.
+                for (int i = 0; i < pendingMortars.Count; ++i)
+                {
+                    var p = pendingMortars[i];
+                    pendingMortars[i] = (p.body, p.frame, p.origin, false);
+                }
+            }
             body = null;
             bomb = null;
             shooter = null;

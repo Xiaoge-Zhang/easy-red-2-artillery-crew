@@ -10,7 +10,7 @@ namespace ER2Artillery
     {
         private Vector3? target;
         private Vector2 pointer, lastMouse, lastLegacy, keyPan;
-        private bool onMap, locked, markPressed, mouseAbsolute;
+        private bool onMap, locked, markPressed, mouseAbsolute, resumeCursor;
         private bool ownsCursor, loggedCursor, loggedRelock;
         private int loggedMotion;
         private readonly MapNavigation navigation = new();
@@ -20,12 +20,15 @@ namespace ER2Artillery
         private readonly Caption prompt = new Caption();
         private readonly Caption distance = new Caption();
         private readonly Caption scopeDistance = new Caption();
+        private readonly Caption correction = new Caption();
+        private (bool salvo, int tenths, int along, int across) correctionKey;
+        private string correctionText;
         private int nativeScopeFrame = -1;
         private Text styledScope;
         private Color savedScopeColor;
         private Outline scopeOutline;
         private string scopeAmmo, scopeReading, scopeText;
-        private Texture2D shell;
+        private Texture2D shell, impactDot;
         private const float IconSize = 44f;
         private static readonly Color Ink = new Color(.04f, .06f, .065f, .9f);
 
@@ -33,22 +36,27 @@ namespace ER2Artillery
         {
             target = null;
             Suspend();
+            navigation.Reset();
             lastReading = -1;
             prompt.Reset();
             distance.Reset();
             scopeDistance.Reset();
+            correction.Reset();
+            correctionText = null;
             RestoreScopeStyle();
             nativeScopeFrame = -1;
             scopeAmmo = scopeReading = scopeText = null;
             if (Live(shell)) UnityEngine.Object.Destroy(shell);
+            if (Live(impactDot)) UnityEngine.Object.Destroy(impactDot);
             shell = null;
+            impactDot = null;
         }
 
         internal void Suspend()
         {
-            onMap = locked = markPressed = mouseAbsolute = false;
+            onMap = locked = markPressed = mouseAbsolute = resumeCursor = false;
             ReleaseCursor();
-            navigation.Reset();
+            navigation.Suspend();
         }
 
         private void ReleaseCursor()
@@ -99,6 +107,7 @@ namespace ER2Artillery
 
         private void UpdatePointer()
         {
+            bool opening = !onMap;
             bool wasLocked = onMap && locked;
             onMap = false;
             if (!Application.isFocused || RoundCamera.Active || !MiniMapGUI.MiniMapOpened) { Suspend(); return; }
@@ -108,17 +117,43 @@ namespace ER2Artillery
             if (!soldier || soldier.IsDead || keyboard == null || !CanUseMap(map)) { Suspend(); return; }
 
             onMap = true;
+            if (opening)
+            {
+                navigation.Begin();
+                resumeCursor = true;
+            }
             var mouse = Mouse.current;
             keyPan = Vector2.zero;
             if (MapControls.AimingOnMap)
             {
                 ReleaseCursor();
                 locked = markPressed = false;
+                resumeCursor = true;
                 return;
             }
             if (mouse == null) ReleaseCursor();
             else FreeMapCursor();
             locked = ownsCursor || Cursor.lockState == CursorLockMode.Locked || mouse == null;
+            // Restore only on entry to the ordinary map. Never move the
+            // desktop cursor during gun adjustment, in menus or on M close.
+            if (resumeCursor)
+            {
+                resumeCursor = false;
+                if (navigation.TryRestoreCursor(map.miniMap, out var saved))
+                {
+                    pointer = saved;
+                    lastMouse = mouse != null ? mouse.position.ReadValue() : Vector2.zero;
+                    lastLegacy = mouse != null ? (Vector2)Input.mousePosition : Vector2.zero;
+                    mouseAbsolute = mouse != null && Cursor.lockState != CursorLockMode.Locked;
+                    if (mouseAbsolute && (lastMouse - saved).sqrMagnitude > .25f)
+                    {
+                        try { mouse.WarpCursorPosition(saved); }
+                        catch (Exception e) { mouseAbsolute = false; Plugin.Report("Map cursor restore", e); }
+                    }
+                    markPressed = Bindings.Down(BindAction.Mark);
+                    return;
+                }
+            }
             static bool Active(bool pressed, KeyCode key) =>
                 pressed || Input.GetKey(key) || Input.GetKeyDown(key);
             var arrows = new Vector2(
@@ -385,6 +420,10 @@ namespace ER2Artillery
                 if (!zeroing && hud) zeroing = hud.weapon_name;
                 bool aiming = open && MapControls.AimingOnMap;
                 bool drawPointer = open && !aiming && (!mouseAbsolute || !Cursor.visible);
+                MapProjection projection = default;
+                bool showHits = open && ImpactHistory.Count > 0;
+                bool projected = open && (aiming || target.HasValue || showHits) &&
+                    MapProjection.TryCreate(MiniMapGUI.Instance, out projection);
                 if (aiming)
                 {
                     var map = MiniMapGUI.Instance;
@@ -393,10 +432,10 @@ namespace ER2Artillery
                     bool showCentre = map && (Plugin.TerrainRange || !map.aimArea || !map.aimArea.gameObject.activeInHierarchy);
                     Vector3 impact = default;
                     bool predicted = showCentre && AimControls.TryMapImpact(out impact);
-                    if (predicted && MapProjection.TryCreate(map, out var estimate))
+                    if (predicted && projected)
                     {
-                        var centre = estimate.Project(impact);
-                        if (estimate.Contains(centre)) MapCursor(centre.x, height - centre.y, scale);
+                        var centre = projection.Project(impact);
+                        if (projection.Contains(centre)) MapCursor(centre.x, height - centre.y, scale);
                     }
                     var hint = KeyPrompt();
                     string help = GunnerHints.Visible ? "Aiming    " + AimControls.MapRange + "     " +
@@ -415,7 +454,7 @@ namespace ER2Artillery
                 else if (open && GunnerHints.Visible)
                 {
                     string action = !target.HasValue ? "Mark" :
-                        MapProjection.TryCreate(MiniMapGUI.Instance, out var hit) && OverTarget(hit) ? "Clear" : "Move marker";
+                        projected && OverTarget(projection) ? "Clear" : "Move marker";
                     string help = "Wheel   Zoom    Drag / Shift + arrows   Pan    " + Bindings.KeyName(BindAction.Mark) + "   " + action;
                     if (MapControls.CanAimOnMap)
                         help += "    Hold " + Bindings.KeyName(BindAction.MapAim) + "   Aim";
@@ -424,72 +463,199 @@ namespace ER2Artillery
                 }
                 if (drawPointer && !target.HasValue)
                     MapCursor(pointer.x, height - pointer.y, scale * .8f);
-                if (!target.HasValue) return;
-                Vector3 point = target.Value;
-                float metres = AimControls.MarkerMetres(player, point, out bool adjusted);
-                if (!float.IsFinite(metres)) return;
-                int reading = (int)Math.Round(adjusted ? metres * 10f : metres);
-                if (reading != lastReading || adjusted != adjustedReading)
-                {
-                    range = adjusted ? $"{reading / 10f:0.0} m" : $"{reading} m";
-                    lastReading = reading;
-                    adjustedReading = adjusted;
-                }
-
-                Vector2 screen;
-                string side = "";
-                if (open)
-                {
-                    bool ready = MapProjection.TryCreate(MiniMapGUI.Instance, out var projection);
-                    screen = ready ? projection.Project(point) : default;
-                    bool visible = ready && projection.Contains(screen) && screen.x >= 0f &&
-                        screen.y >= 0f && screen.x <= width && screen.y <= height;
-                    // Avoid painting a second reticle over a newly marked target.
-                    if (drawPointer && (!visible || Math.Abs(pointer.x - screen.x) > 6 * scale ||
-                        Math.Abs(pointer.y - screen.y) > 6 * scale))
-                        MapCursor(pointer.x, height - pointer.y, scale * .8f);
-                    if (!visible) return;
-                }
-                else
-                {
-                    var cam = ResourcesManager.mainCamera;
-                    if (!cam) return;
-                    var p = cam.WorldToScreenPoint(point);
-                    // A high-elevation gun can put the pin far below the scope.
-                    // Preserve the horizontal bearing even then. Never mirror a
-                    // target behind the player onto the centre of the view.
-                    // Reserve the bottom HUD band for seats, ammunition and
-                    // both rows of key prompts. Only edge cues can move.
-                    float mx = 78f * scale, bottom = 215f * scale, top = 155f * scale;
-                    if (width <= mx * 2 || height <= bottom + top) return;
-                    if (p.z <= .001f)
-                    {
-                        bool left = cam.transform.InverseTransformPoint(point).x < 0f;
-                        p.x = left ? -1f : width + 1f;
-                        p.y = height / 2f;
-                    }
-                    if (p.x < 0) side = "<  ";
-                    else if (p.x > width) side = ">  ";
-                    else if (p.y < 0) side = "v  ";
-                    else if (p.y > height) side = "^  ";
-                    if (side.Length != 0)
-                    {
-                        // A clamped edge cue is a direction only, never an aim point.
-                        distance.Draw(Math.Clamp(p.x, mx, width - mx),
-                            height - Math.Clamp(p.y, bottom, height - top), side + range, zeroing, scale);
-                        return;
-                    }
-                    screen = new Vector2(p.x, p.y);
-                }
-
-                float y = height - screen.y;
-                if (!Live(shell)) shell = MakeShell();
-                float size = IconSize * scale;
-                GUI.color = Color.white;
-                GUI.DrawTexture(new Rect(screen.x - size / 2, y - size / 2, size, size), shell);
-                distance.Draw(screen.x, y, range, zeroing, scale, size / 2);
+                if (target.HasValue)
+                    DrawTarget(player, zeroing, scale, open, projection, projected, drawPointer);
+                // A direct hit should stay visible even at the centre of the white shell icon.
+                if (showHits && projected) DrawImpacts(projection, zeroing, scale, aiming);
             }
             finally { GUI.color = old; GUI.contentColor = oldContent; }
+        }
+
+        private void DrawTarget(Soldier player, Text zeroing, float scale, bool open,
+            MapProjection projection, bool projected, bool drawPointer)
+        {
+            float width = Screen.width, height = Screen.height;
+            Vector3 point = target.Value;
+            float metres = AimControls.MarkerMetres(player, point, out bool adjusted);
+            if (!float.IsFinite(metres)) return;
+            int reading = (int)Math.Round(adjusted ? metres * 10f : metres);
+            if (reading != lastReading || adjusted != adjustedReading)
+            {
+                range = adjusted ? $"{reading / 10f:0.0} m" : $"{reading} m";
+                lastReading = reading;
+                adjustedReading = adjusted;
+            }
+
+            Vector2 screen;
+            string side = "";
+            if (open)
+            {
+                screen = projected ? projection.Project(point) : default;
+                bool visible = projected && projection.Contains(screen) && screen.x >= 0f &&
+                    screen.y >= 0f && screen.x <= width && screen.y <= height;
+                // Avoid painting a second reticle over a newly marked target.
+                if (drawPointer && (!visible || Math.Abs(pointer.x - screen.x) > 6 * scale ||
+                    Math.Abs(pointer.y - screen.y) > 6 * scale))
+                    MapCursor(pointer.x, height - pointer.y, scale * .8f);
+                if (!visible) return;
+            }
+            else
+            {
+                var cam = ResourcesManager.mainCamera;
+                if (!cam) return;
+                var p = cam.WorldToScreenPoint(point);
+                // A high-elevation gun can put the pin far below the scope.
+                // Preserve the horizontal bearing even then. Never mirror a
+                // target behind the player onto the centre of the view.
+                // Reserve the bottom HUD band for seats, ammunition and
+                // both rows of key prompts. Only edge cues can move.
+                float mx = 78f * scale, bottom = 215f * scale, top = 155f * scale;
+                if (width <= mx * 2 || height <= bottom + top) return;
+                if (p.z <= .001f)
+                {
+                    bool left = cam.transform.InverseTransformPoint(point).x < 0f;
+                    p.x = left ? -1f : width + 1f;
+                    p.y = height / 2f;
+                }
+                if (p.x < 0) side = "<  ";
+                else if (p.x > width) side = ">  ";
+                else if (p.y < 0) side = "v  ";
+                else if (p.y > height) side = "^  ";
+                if (side.Length != 0)
+                {
+                    // A clamped edge cue is a direction only, never an aim point.
+                    distance.Draw(Math.Clamp(p.x, mx, width - mx),
+                        height - Math.Clamp(p.y, bottom, height - top), side + range, zeroing, scale);
+                    return;
+                }
+                screen = new Vector2(p.x, p.y);
+            }
+
+            float y = height - screen.y;
+            if (!Live(shell)) shell = MakeShell();
+            float size = IconSize * scale;
+            GUI.color = Color.white;
+            GUI.DrawTexture(new Rect(screen.x - size / 2, y - size / 2, size, size), shell);
+            distance.Draw(screen.x, y, range, zeroing, scale, size / 2);
+        }
+
+        // Actual hits live in world coordinates. Both the dots and the pointer
+        // measurement use the same projection as T, including its map clipping.
+        private void DrawImpacts(MapProjection projection, Text style, float scale, bool aiming)
+        {
+            if (Plugin.ImpactMarkers)
+            {
+                float radius = 4f * scale;
+                GUI.color = new Color(1f, .14f, .10f, .60f);
+                for (int i = 0; i < ImpactHistory.Count; ++i)
+                {
+                    var p = projection.Project(ImpactHistory.Point(i));
+                    if (!projection.Contains(p)) continue;
+                    if (!Live(impactDot)) impactDot = MakeImpactDot();
+                    GUI.DrawTexture(new Rect(p.x - radius, Screen.height - p.y - radius,
+                        radius * 2, radius * 2), impactDot);
+                }
+            }
+
+            bool measure = Plugin.CursorCorrection, directions = Plugin.DirectionalCorrection;
+            if (aiming || (!measure && !directions) || keyPan.sqrMagnitude > 0 ||
+                !projection.TryPoint(pointer, out var cursor)) return;
+            var mouse = Mouse.current;
+            if (mouse != null && (mouse.leftButton.isPressed || mouse.middleButton.isPressed ||
+                Input.GetMouseButton(0) || Input.GetMouseButton(2))) return;
+
+            var centre = ImpactHistory.Center;
+            var delta = cursor - centre;
+            float metres = MathF.Sqrt(delta.x * delta.x + delta.z * delta.z);
+            if (!float.IsFinite(metres)) return;
+            int tenths = measure ? (int)Math.Round(metres * 10f) : -1;
+            int along = 0, across = 0;
+            if (directions)
+            {
+                // Positive X is right when looking along positive Z. Resolve
+                // the requested move relative to the shot rather than map north.
+                var axis = centre - ImpactHistory.Origin;
+                float length = MathF.Sqrt(axis.x * axis.x + axis.z * axis.z);
+                if (float.IsFinite(length) && length > .01f)
+                {
+                    along = (int)Math.Round((delta.x * axis.x + delta.z * axis.z) / length);
+                    across = (int)Math.Round((delta.x * axis.z - delta.z * axis.x) / length);
+                }
+            }
+            if (!measure && along == 0 && across == 0) return;
+            var key = (ImpactHistory.IsSalvo, tenths, along, across);
+            if (correctionText == null || key != correctionKey)
+            {
+                correctionKey = key;
+                string reference = ImpactHistory.IsSalvo ? "Salvo center" : "Last hit";
+                correctionText = measure ? $"{reference}   {tenths / 10f:0.0} m" : "";
+                if (measure && (along != 0 || across != 0)) correctionText += "\n";
+                if (along != 0) correctionText += $"{Math.Abs(along)} m {(along > 0 ? "farther" : "nearer")}";
+                if (along != 0 && across != 0) correctionText += "   ";
+                if (across != 0) correctionText += $"{Math.Abs(across)} m {(across > 0 ? "right" : "left")}";
+            }
+
+            var start = projection.Project(centre);
+            if (measure && projection.Contains(start))
+            {
+                // Both endpoints are inside the map. Leave the centre and the
+                // cursor clear, and bound the cost even on an ultrawide screen.
+                var line = pointer - start;
+                float length = MathF.Sqrt(line.sqrMagnitude);
+                float spacing = Math.Max(9f * scale, length / 64f);
+                GUI.color = new Color(1f, 1f, 1f, .56f);
+                var white = Texture2D.whiteTexture;
+                for (float d = spacing; d < length - 14f * scale; d += spacing)
+                {
+                    var p = start + line * (d / length);
+                    GUI.DrawTexture(new Rect(p.x - scale, Screen.height - p.y - scale,
+                        2 * scale, 2 * scale), white);
+                }
+            }
+
+            var size = correction.Measure(correctionText, style, scale, (int)Math.Round(16f * scale));
+            if (size.y <= 0) return;
+            float y = Screen.height - pointer.y;
+            float gap = 18f * scale;
+            bool below = y < gap + size.y;
+            // The target already has a range label above it. Move the cursor
+            // readout below the shell when checking a point near that label.
+            if (target.HasValue)
+            {
+                var pin = projection.Project(target.Value);
+                if (Math.Abs(pin.x - pointer.x) < size.x * .5f + 48f * scale &&
+                    Math.Abs(pin.y - pointer.y) < size.y + 58f * scale && projection.Contains(pin))
+                {
+                    below = true;
+                    gap = Math.Max(gap, pointer.y - pin.y + 27f * scale);
+                }
+            }
+            if (below && y + gap + size.y > Screen.height)
+                correction.Paint(pointer.x + (pointer.x < Screen.width * .5f ? 1 : -1) *
+                    (size.x * .5f + 38f * scale), y);
+            else
+                correction.Paint(pointer.x, y + (below ? 1 : -1) * (gap + size.y * .5f));
+        }
+
+        private static Texture2D MakeImpactDot()
+        {
+            const int n = 32;
+            var pixels = new Color32[n * n];
+            for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x)
+            {
+                float dx = x + .5f - n / 2, dy = y + .5f - n / 2;
+                float opacity = Math.Clamp(n / 2 - MathF.Sqrt(dx * dx + dy * dy), 0f, 1f);
+                pixels[y * n + x] = new Color32(255, 255, 255, (byte)(255 * opacity));
+            }
+            var dot = new Texture2D(n, n, TextureFormat.RGBA32, true)
+            {
+                name = "Artillery impact", hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp
+            };
+            dot.SetPixels32(pixels);
+            dot.Apply(true, true);
+            return dot;
         }
 
         // A surviving managed wrapper may no longer have an IL2CPP target.
@@ -588,18 +754,30 @@ namespace ER2Artillery
                 int floor = (int)Math.Round(21f * scale);
                 if (Measure(text, source, scale, floor).y <= 0) return;
                 float x = Screen.width * .5f, y = Screen.height - 122f * scale;
-                var panel = MiniMapGUI.Instance.miniMap;
-                var viewport = panel.parent?.TryCast<RectTransform>();
-                if (viewport)
+                var map = MiniMapGUI.Instance;
+                var panel = Live(map) ? map.miniMap : null;
+                var viewport = Live(panel) ? panel.parent?.TryCast<RectTransform>() : null;
+                if (Live(viewport))
                 {
+                    // The paper can be rotated a quarter turn. Its local bottom
+                    // midpoint then projects halfway up the screen. Use the
+                    // fixed viewport corners, never the zoomed or dragged image.
                     var cam = MapNavigation.CanvasCamera(panel);
-                    var mid = viewport.rect.center;
-                    var centre = RectTransformUtility.WorldToScreenPoint(cam, viewport.TransformPoint(
-                        new Vector3(mid.x, mid.y, 0)));
-                    var bottom = RectTransformUtility.WorldToScreenPoint(cam, viewport.TransformPoint(
-                        new Vector3(mid.x, viewport.rect.yMin, 0)));
-                    x = centre.x;
-                    y = Math.Min(y, Screen.height - bottom.y - 44f * scale);
+                    var area = viewport.rect;
+                    Vector2 Corner(float u, float v) => RectTransformUtility.WorldToScreenPoint(
+                        cam, viewport.TransformPoint(new Vector3(u, v, 0)));
+                    var a = Corner(area.xMin, area.yMin);
+                    var b = Corner(area.xMin, area.yMax);
+                    var c = Corner(area.xMax, area.yMax);
+                    var d = Corner(area.xMax, area.yMin);
+                    float left = Math.Max(0f, Math.Min(Math.Min(a.x, b.x), Math.Min(c.x, d.x)));
+                    float right = Math.Min(Screen.width, Math.Max(Math.Max(a.x, b.x), Math.Max(c.x, d.x)));
+                    float bottom = Math.Min(Math.Min(a.y, b.y), Math.Min(c.y, d.y));
+                    if (right > left) x = (left + right) * .5f;
+                    // During opening or a canvas rebuild the parent may still
+                    // have minimap dimensions. Keep the screen footer then.
+                    float inset = bottom + 44f * scale;
+                    if (inset < Screen.height * .2f) y = Math.Min(y, Screen.height - inset);
                 }
                 float w = Math.Min(Screen.width, extent.x + 32f * scale);
                 float h = Math.Min(Screen.height, extent.y + 12f * scale);

@@ -23,9 +23,13 @@ namespace ER2Artillery
         private static TurretGun salvoGun;
         private static Soldier salvoOwner;
         private static IntPtr salvoSlot;
-        private static int nextCycle, flightFrame, volleyReports;
+        private static int nextCycle, volleyReports;
+        // One ticket per tube. The last launch happens just after ClearSalvo,
+        // and several tubes can fire in the very same frame.
+        private static int tubeFrame = -1;
+        private static bool leadTube;
+        private static IntPtr tubeGun, tubeOwner, tubeSlot;
         internal static int SalvoSequence { get; private set; }
-        internal static int ContinuationFrame { get; private set; } = -1;
 
         private static void ClearSalvo()
         {
@@ -33,7 +37,6 @@ namespace ER2Artillery
             salvoOwner = null;
             salvoSlot = IntPtr.Zero;
             nextCycle = 0;
-            flightFrame = -1;
         }
 
         internal static bool Install(Harmony hooks)
@@ -53,7 +56,7 @@ namespace ER2Artillery
             sampleFrame = -1;
             selectedSlot = request = IntPtr.Zero;
             reports = volleyReports = 0;
-            ContinuationFrame = -1;
+            tubeFrame = -1;
             ClearSalvo();
         }
 
@@ -168,13 +171,23 @@ namespace ER2Artillery
             catch (Exception e) { Plugin.Report("Crew trigger", e); return true; }
         }
 
-        // Projectile.Shoot creates the bullet synchronously. Only the first
-        // tube can claim the camera, even if B ends the view mid-salvo.
-        internal static bool AllowFlight(TurretGun station, Soldier shooter)
+        private static void IssueTube(bool lead)
         {
-            if (station != salvoGun || shooter != salvoOwner || flightFrame != Time.frameCount ||
-                station.selectedWeapon?.Pointer != salvoSlot) return false;
-            flightFrame = -1;
+            tubeFrame = Time.frameCount;
+            leadTube = lead;
+            tubeGun = salvoGun.Pointer;
+            tubeOwner = salvoOwner.Pointer;
+            tubeSlot = salvoSlot;
+        }
+
+        // The camera and impact recorder share this single launch decision.
+        // Turning the camera on mid-volley can't make a later tube a lead.
+        internal static bool TakeTube(TurretGun station, Soldier shooter, out bool lead)
+        {
+            lead = leadTube;
+            if (tubeFrame != Time.frameCount || station.Pointer != tubeGun ||
+                shooter.Pointer != tubeOwner || station.selectedWeapon?.Pointer != tubeSlot) return false;
+            tubeFrame = -1;
             return true;
         }
 
@@ -195,9 +208,8 @@ namespace ER2Artillery
             salvoOwner = shooter;
             salvoSlot = weapon.Pointer;
             ++SalvoSequence;
-            ContinuationFrame = -1;
             nextCycle = cycles - 1;
-            flightFrame = Time.frameCount;
+            IssueTube(true);
             if (volleyReports++ < 3)
                 Plugin.Info($"Player salvo on {vehicle.name_id}: {cycles} tubes, camera enabled={Plugin.FollowEnabled}.");
         }
@@ -214,9 +226,7 @@ namespace ER2Artillery
                 if (__1 > 0 && __1 == nextCycle && __instance == salvoGun &&
                     __0 == salvoOwner && __3?.Pointer == salvoSlot)
                 {
-                    flightFrame = -1;
-                    // The final tube creates its bullet just after ClearSalvo.
-                    ContinuationFrame = Time.frameCount;
+                    IssueTube(false);
                     if (--nextCycle == 0) ClearSalvo();
                     return true;
                 }
